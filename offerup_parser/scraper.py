@@ -1,0 +1,402 @@
+"""Оркестрация обхода: города × категории → лента → детали → фильтр → результат.
+
+Обход идёт «по кругу»: сначала первая страница ленты в каждом городе, затем
+вторая и так далее. Это даёт три вещи сразу:
+  * первые карточки появляются через секунды, а не после полного обхода;
+  * охват всей страны, а не одного города (у OfferUp радиус максимум 50 миль,
+    общенационального режима у сайта нет — только набор точек);
+  * свежесть: лента каждого города отсортирована от новых к старым, поэтому
+    первые страницы везде — самые новые объявления.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Callable, Iterator
+
+from .categories import Category, Taxonomy, expand, fetch_taxonomy
+from .client import Blocked, OfferUpClient
+from .feed import MAX_PAGES, parse_feed_page
+from .filters import ListingFilter, to_date
+from .listing import ListingParseError, fetch_listing, fetch_seller
+from .models import Listing, SearchLocation
+from .storage import Database
+
+log = logging.getLogger(__name__)
+
+# Заглушка для объявлений без даты публикации — они уезжают в конец сортировки.
+_EPOCH = date(1970, 1, 1)
+
+# Сколько подряд «слишком старых» объявлений на странице считать признаком того,
+# что лента ушла за выбранную дату публикации. Лента отсортирована от свежих
+# к старым, но не строго, поэтому обрываем не на первом же, а с запасом.
+STALE_STREAK = 25
+
+
+@dataclass
+class ScrapeConfig:
+    """Параметры одного прогона."""
+
+    categories: list[str]
+    locations: list[SearchLocation]
+    listing_filter: ListingFilter
+    subcategories: bool = False
+    max_pages: int = 10
+    workers: int = 4
+    resume: bool = False
+    use_cache: bool = True
+    cache_hours: float | None = 24.0
+    db_path: str | Path = "offerup.db"
+    # Остановиться, как только столько объявлений прошло фильтр. Нужно боту:
+    # без этого пришлось бы выкачивать всю категорию ради первых 30 карточек.
+    stop_after: int | None = None
+    # Потолок на число проверенных объявлений. Страхует от бесконечного обхода,
+    # когда фильтры настолько узкие, что не подходит вообще ничего.
+    max_checked: int | None = None
+    # Состояние товара (NEW, OPEN_BOX, REFURBISHED, USED). Уходит в URL ленты,
+    # то есть сайт сам отдаёт только подходящее.
+    condition: str | None = None
+    # Идентификаторы, которые нужно пропустить (например, уже показанные боту
+    # пользователю). Отсеиваются на уровне ленты, до скачивания деталей.
+    exclude_ids: set[str] = field(default_factory=set)
+
+
+@dataclass
+class ScrapeStats:
+    """Счётчики прогона — то, что печатается в итоговом отчёте."""
+
+    pages: int = 0
+    tiles: int = 0
+    unique_listings: int = 0
+    # checked — сколько объявлений разобрано (и из сети, и из кэша).
+    checked: int = 0
+    # Пропущено как «уже показанное» — экономия запросов.
+    skipped_seen: int = 0
+    fetched: int = 0
+    from_cache: int = 0
+    failed: int = 0
+    no_seller: int = 0
+    # matched — сколько прошло фильтр всего, passed — сколько реально отдано
+    # наружу (с учётом ограничения на город). Лимит считается по passed.
+    matched: int = 0
+    passed: int = 0
+    cities_visited: int = 0
+    per_city: dict[str, int] = field(default_factory=dict)
+
+
+# (что делаем, сколько готово, сколько всего)
+ProgressHook = Callable[[str, int, int], None]
+
+
+class Scraper:
+    """Связывает клиент, базу и разбор в один проход."""
+
+    def __init__(
+        self,
+        client: OfferUpClient,
+        database: Database,
+        config: ScrapeConfig,
+        progress: ProgressHook | None = None,
+    ) -> None:
+        self.client = client
+        self.db = database
+        self.config = config
+        self.progress = progress
+        self.stats = ScrapeStats()
+        self.processed: list[Listing] = []
+        self._seen: set[str] = set()
+        # Ленты (категория, город), которые уже отдали пустую страницу:
+        # дальше в них смотреть незачем.
+        self._exhausted: set[tuple[str, str]] = set()
+        # Счётчики инкрементируются из воркеров, поэтому под локом.
+        self._stats_lock = threading.Lock()
+        self._stop = threading.Event()
+
+    # -- управление прогоном -------------------------------------------------
+
+    @property
+    def limit_reached(self) -> bool:
+        stop_after = self.config.stop_after
+        return stop_after is not None and self.stats.passed >= stop_after
+
+    @property
+    def budget_spent(self) -> bool:
+        """Бюджет на проверку объявлений исчерпан."""
+        budget = self.config.max_checked
+        return budget is not None and self.stats.checked >= budget
+
+    def stop(self) -> None:
+        """Попросить прогон завершиться (лимит достигнут или отмена извне)."""
+        self._stop.set()
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    @property
+    def done(self) -> bool:
+        return self.stopped or self.limit_reached or self.budget_spent
+
+    # -- план обхода ---------------------------------------------------------
+
+    def targets(self, taxonomy: Taxonomy) -> list[Category]:
+        """Развернуть запрошенные категории (с подкатегориями, если попросили)."""
+        result: list[Category] = []
+        seen: set[str] = set()
+        for key in self.config.categories:
+            for category in expand(taxonomy.get(key), self.config.subcategories):
+                if category.id not in seen:
+                    seen.add(category.id)
+                    result.append(category)
+        return result
+
+    def _page_cap(self) -> int | None:
+        """Сколько находок брать с одной страницы одного города.
+
+        При обходе многих городов лимит выдачи иначе целиком выбрался бы в первом
+        же городе. Ограничение растягивает его по стране.
+        """
+        stop_after = self.config.stop_after
+        if stop_after is None or len(self.config.locations) <= 1:
+            return None
+        return max(1, math.ceil(stop_after / len(self.config.locations)))
+
+    def _plan(self, categories: list[Category]) -> Iterator[tuple[int, SearchLocation, Category]]:
+        """Страница за страницей, по кругу через все города и категории."""
+        for page in range(1, min(self.config.max_pages, MAX_PAGES) + 1):
+            for location in self.config.locations:
+                for category in categories:
+                    yield page, location, category
+
+    # -- шаг 1: одна страница ленты -----------------------------------------
+
+    def _feed_ids(self, category: Category, location: SearchLocation, page: int) -> list[str]:
+        """Забрать страницу ленты и вернуть новые (ещё не виденные) идентификаторы."""
+        if self.config.resume and page <= self.db.last_page(category.id, location.zip_code):
+            return []
+
+        try:
+            data = self.client.get_next_data(
+                category.feed_url(page, self.config.condition)
+            )
+        except Blocked as exc:
+            log.warning("лента %s / %s стр.%d: %s", category.label, location.city, page, exc)
+            return []
+
+        tiles = parse_feed_page(data)
+        self.stats.pages += 1
+        self.stats.tiles += len(tiles)
+        self.db.mark_page(category.id, location.zip_code, page, len(tiles))
+        if not tiles:
+            self._exhausted.add((category.id, location.zip_code))
+            return []
+
+        fresh: list[str] = []
+        for tile in tiles:
+            # Радиусы соседних городов пересекаются — без дедупликации одно и то же
+            # объявление пришло бы несколько раз.
+            if tile.listing_id in self._seen:
+                continue
+            self._seen.add(tile.listing_id)
+            if tile.listing_id in self.config.exclude_ids:
+                self.stats.skipped_seen += 1
+                continue  # уже показывали — деталь даже не качаем
+            fresh.append(tile.listing_id)
+        return fresh
+
+    # -- шаг 2: детали одной страницы ---------------------------------------
+
+    def _too_old(self, listing: Listing) -> bool:
+        """Объявление старше выбранной даты публикации."""
+        cutoff = self.config.listing_filter.published_from
+        if cutoff is None:
+            return False
+        posted = to_date(listing.post_date)
+        return posted is not None and posted < cutoff
+
+    def _page_listings(
+        self,
+        listing_ids: list[str],
+        location: SearchLocation,
+        cap: int | None,
+        feed_key: tuple[str, str] | None = None,
+    ) -> Iterator[Listing]:
+        """Скачать детали пачки объявлений, отдавая прошедшие фильтр по мере готовности."""
+        if not listing_ids:
+            return
+
+        matches = 0
+        stale = 0
+        fresh = 0
+        pool = ThreadPoolExecutor(max_workers=self.config.workers)
+        futures = [
+            pool.submit(self._process_one, listing_id, location)
+            for listing_id in listing_ids
+        ]
+        try:
+            for done, future in enumerate(as_completed(futures), start=1):
+                listing, passed = future.result()
+                if listing is not None:
+                    self.processed.append(listing)
+                    if self._too_old(listing):
+                        stale += 1
+                    else:
+                        fresh += 1
+                if self.progress and done % 10 == 0:
+                    self.progress("детали", done, len(listing_ids))
+
+                if self.budget_spent:
+                    break
+
+                # Свежих не встретилось, а старых уже много — дальше в этой ленте
+                # только ещё более старые объявления.
+                if fresh == 0 and stale >= STALE_STREAK:
+                    if feed_key:
+                        self._exhausted.add(feed_key)
+                    break
+
+                if not passed or listing is None:
+                    continue
+                yield listing
+                matches += 1
+                if self.done or (cap is not None and matches >= cap):
+                    break
+            else:
+                # Страница дочитана до конца и ни одного свежего — лента исчерпана.
+                if feed_key and fresh == 0 and stale:
+                    self._exhausted.add(feed_key)
+        finally:
+            # Квота на город набрана — не дочитываем остаток страницы.
+            for future in futures:
+                future.cancel()
+            pool.shutdown(wait=False)
+
+    def _process_one(
+        self, listing_id: str, location: SearchLocation
+    ) -> tuple[Listing | None, bool]:
+        """Взять объявление из кэша или скачать, затем проверить фильтром."""
+        if self.stopped:
+            return None, False
+
+        listing: Listing | None = None
+        if self.config.use_cache and self.db.has_listing(listing_id, self.config.cache_hours):
+            listing = next(iter(self.db.iter_listings([listing_id])), None)
+            if listing is not None:
+                with self._stats_lock:
+                    self.stats.from_cache += 1
+
+        if listing is None:
+            listing = self._fetch_one(listing_id, location)
+        if listing is None:
+            return None, False
+
+        passed = self.config.listing_filter.matches(listing)
+        with self._stats_lock:
+            self.stats.checked += 1
+            if passed:
+                self.stats.matched += 1
+        return listing, passed
+
+    def _fetch_one(self, listing_id: str, location: SearchLocation) -> Listing | None:
+        try:
+            listing = fetch_listing(self.client, listing_id)
+        except (Blocked, ListingParseError) as exc:
+            with self._stats_lock:
+                self.stats.failed += 1
+            log.debug("объявление %s пропущено: %s", listing_id, exc)
+            return None
+
+        listing.source_city = location.label
+        listing.seller = self._resolve_seller(listing)
+        with self._stats_lock:
+            if listing.seller is None or not listing.seller.fetched_at:
+                self.stats.no_seller += 1
+            self.stats.fetched += 1
+        self.db.upsert_listing(listing)
+        return listing
+
+    def _resolve_seller(self, listing: Listing):
+        """Вернуть полный профиль продавца: из кэша, со страницы товара или с /p/<id>."""
+        seller = listing.seller
+        if seller is None:
+            return None
+
+        if self.config.use_cache:
+            cached = self.db.get_seller(seller.seller_id, self.config.cache_hours)
+            if cached is not None:
+                return cached
+
+        # Пустой fetched_at — это заготовка: страница товара профиль не отдала.
+        if seller.fetched_at:
+            return seller
+
+        try:
+            recovered = fetch_seller(self.client, seller.seller_id)
+        except Blocked as exc:
+            log.debug("профиль %s недоступен: %s", seller.seller_id, exc)
+            return seller
+        return recovered or seller
+
+    # -- прогон целиком ------------------------------------------------------
+
+    def stream(self, taxonomy: Taxonomy | None = None) -> Iterator[Listing]:
+        """Отдавать подходящие объявления по мере обхода."""
+        taxonomy = taxonomy or fetch_taxonomy(self.client)
+        categories = self.targets(taxonomy)
+        cap = self._page_cap()
+        visited: set[str] = set()
+
+        log.info(
+            "обход: %d городов × %d категорий, до %d страниц",
+            len(self.config.locations), len(categories), self.config.max_pages,
+        )
+
+        for page, location, category in self._plan(categories):
+            if self.done:
+                return
+            if (category.id, location.zip_code) in self._exhausted:
+                continue
+
+            self.client.set_location(location)
+            if location.zip_code not in visited:
+                visited.add(location.zip_code)
+                self.stats.cities_visited = len(visited)
+            if self.progress:
+                self.progress(f"{category.label} / {location.city}", page, len(self._seen))
+
+            feed_key = (category.id, location.zip_code)
+            ids = self._feed_ids(category, location, page)
+            for listing in self._page_listings(ids, location, cap, feed_key):
+                self.stats.passed += 1
+                self.stats.per_city[location.label] = (
+                    self.stats.per_city.get(location.label, 0) + 1
+                )
+                self.stats.unique_listings = len(self._seen)
+                yield listing
+                if self.done:
+                    return
+
+        self.stats.unique_listings = len(self._seen)
+
+    def run(self, taxonomy: Taxonomy | None = None) -> list[Listing]:
+        """Синхронный прогон целиком: вернуть все обработанные объявления."""
+        for _ in self.stream(taxonomy):
+            pass
+        self.stats.unique_listings = len(self._seen)
+        return self.processed
+
+
+def newest_first(listings: list[Listing]) -> list[Listing]:
+    """Отсортировать по дате публикации, свежие первыми."""
+
+    def key(item: Listing):
+        posted = to_date(item.post_date)
+        return (posted is not None, posted or _EPOCH)
+
+    return sorted(listings, key=key, reverse=True)

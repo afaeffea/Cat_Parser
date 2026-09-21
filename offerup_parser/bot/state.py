@@ -1,0 +1,230 @@
+"""Состояние мастера фильтров и его текстовое представление."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from ..filters import ListingFilter, Range, parse_date, parse_range
+from .labels import CATEGORY_ORDER, category_line
+
+# Шаги мастера в порядке прохождения. Город идёт первым: от него зависит
+# вся остальная выдача.
+STEPS = (
+    "city",
+    "categories",
+    "sales",
+    "shipping",
+    "registered",
+    "listings",
+    "published",
+    "reviews",
+    "limit",
+)
+
+# Сколько последних дней предлагать кнопками на шаге «дата публикации».
+PUBLISHED_DAYS = 5
+# Сколько лет назад предлагать на шаге «регистрация продавца».
+REGISTERED_YEARS = 6
+
+# Верхняя граница для «кол-ва объявлений у продавца»: сайт отдаёт список
+# страницами по 12, поэтому точно проверить можно только значения до 11.
+MAX_LISTINGS_LIMIT = 11
+
+
+def recent_days(today: date | None = None, count: int = PUBLISHED_DAYS) -> list[date]:
+    """Последние N дней, начиная с сегодняшнего."""
+    base = today or date.today()
+    return [base - timedelta(days=offset) for offset in range(count)]
+
+
+def recent_years(today: date | None = None, count: int = REGISTERED_YEARS) -> list[int]:
+    """Годы для кнопок «минимальная дата регистрации»."""
+    base = today or date.today()
+    return [base.year - offset for offset in range(count)]
+
+
+def format_date(value: date) -> str:
+    return value.strftime("%d-%m-%Y")
+
+
+@dataclass
+class FilterState:
+    """Что выбрал пользователь. Сериализуется в FSM-хранилище aiogram."""
+
+    platform: str = "OFFERUP"
+    categories: list[str] = field(default_factory=list)
+    sales: str = "0-1"
+    shipping_only: bool = False
+    registered_year: int | None = None
+    max_active_listings: int | None = None
+    published_from: str | None = None
+    max_reviews: int | None = None
+    limit: int | None = 30
+    # True — «получать самые свежие объявления» вместо числового лимита.
+    newest_first: bool = False
+
+    # -- сериализация --------------------------------------------------------
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "platform": self.platform,
+            "categories": list(self.categories),
+            "sales": self.sales,
+            "shipping_only": self.shipping_only,
+            "registered_year": self.registered_year,
+            "max_active_listings": self.max_active_listings,
+            "published_from": self.published_from,
+            "max_reviews": self.max_reviews,
+            "limit": self.limit,
+            "newest_first": self.newest_first,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "FilterState":
+        if not data:
+            return cls()
+        known = {key: data[key] for key in cls().to_dict() if key in data}
+        return cls(**known)
+
+    # -- операции мастера ----------------------------------------------------
+
+    def toggle_category(self, cid: str) -> None:
+        if cid in self.categories:
+            self.categories.remove(cid)
+        else:
+            self.categories.append(cid)
+            # Держим порядок таким же, как на клавиатуре.
+            self.categories.sort(key=CATEGORY_ORDER.index)
+
+    def select_all_categories(self) -> None:
+        """Переключатель «Все категории»: выбрать все либо снять всё."""
+        self.categories = [] if len(self.categories) == len(CATEGORY_ORDER) else list(CATEGORY_ORDER)
+
+    # -- перевод в фильтр парсера --------------------------------------------
+
+    @property
+    def registered_from(self) -> date | None:
+        return date(self.registered_year, 1, 1) if self.registered_year else None
+
+    @property
+    def published_date(self) -> date | None:
+        return parse_date(self.published_from) if self.published_from else None
+
+    @property
+    def sales_range(self) -> Range:
+        return parse_range(self.sales)
+
+    @property
+    def result_limit(self) -> int | None:
+        """Сколько объявлений показать. None — пока не кончится обход."""
+        return None if self.newest_first else self.limit
+
+    def to_filter(self) -> ListingFilter:
+        return ListingFilter(
+            sales=self.sales_range,
+            sales_field="items_sold",
+            registered_from=self.registered_from,
+            published_from=self.published_date,
+            max_active_listings=self.max_active_listings,
+            max_reviews=self.max_reviews,
+        )
+
+    # -- вывод ---------------------------------------------------------------
+
+    def line_for(self, step: str, scope_title: str = "") -> list[str]:
+        """Две строки сводки для одного шага: заголовок и выбранное значение.
+
+        Один и тот же код рисует и итоговый экран, и блок «что уже выбрано»
+        над текущим вопросом — иначе они рано или поздно разъедутся.
+        """
+        if step == "city":
+            return ["🌎 Область поиска:", f"┗ {scope_title}"] if scope_title else []
+
+        if step == "categories":
+            head = ["🛍️ Категория:"]
+            if not self.categories:
+                return head + ["┗ не выбрана"]
+            if len(self.categories) == len(CATEGORY_ORDER):
+                return head + ["┗ 👀Все категории"]
+            return head + [f"┗ {category_line(cid)}" for cid in self.categories]
+
+        if step == "sales":
+            return ["👥 Диапазон продаж:", f"┗ {self.sales}" if self.sales else "┗ 🔴Без фильтра"]
+
+        if step == "shipping":
+            return [
+                "📦 Доставка:",
+                "┗ 🚛С доставкой" if self.shipping_only else "┗ 🈚Без фильтра",
+            ]
+
+        if step == "registered":
+            return [
+                "📅 Регистрация продавца:",
+                f"┗ {self.registered_year}" if self.registered_year else "┗ 🔴Без фильтра",
+            ]
+
+        if step == "listings":
+            return [
+                "📃 Кол-во объявлений:",
+                f"┗ {self.max_active_listings}"
+                if self.max_active_listings is not None
+                else "┗ 🔴Без фильтра",
+            ]
+
+        if step == "published":
+            return [
+                "🕜 Дата публикации:",
+                f"┗ {self.published_from}" if self.published_from else "┗ 🔴Без фильтра",
+            ]
+
+        if step == "reviews":
+            return [
+                "⭐️ Кол-во комментариев:",
+                f"┗ {self.max_reviews}" if self.max_reviews is not None else "┗ 🔴Без фильтра",
+            ]
+
+        if step == "limit":
+            if self.newest_first:
+                return ["🚫 Показывать самые свежие объявления 🚀"]
+            return [f"🚫 Показывать не более {self.limit} объявлений"]
+
+        return []
+
+    def progress(self, step: str, scope_title: str = "") -> str:
+        """Что уже выбрано к моменту шага `step` — показывается над вопросом."""
+        lines = ["🌐 Площадка:", f"┗ {self.platform}"]
+        for done in STEPS[: STEPS.index(step)]:
+            lines.extend(self.line_for(done, scope_title))
+        return "\n".join(lines)
+
+    def render(self, scope_title: str = "") -> str:
+        """Блок с фильтрами в том виде, в каком его показывает бот."""
+        lines = ["🎛️ Фильтры:", "🌐 Площадка:", f"┗ {self.platform}"]
+        for step in STEPS:
+            if step == "city" and not scope_title:
+                continue  # область поиска печатается отдельной строкой ниже
+            lines.extend(self.line_for(step, scope_title))
+        return "\n".join(lines)
+
+
+def parse_positive_int(text: str, maximum: int | None = None) -> int:
+    """Разобрать число, введённое вручную («Ввести самому»)."""
+    raw = (text or "").strip()
+    if not raw.isdigit():
+        raise ValueError("нужно целое число, например 5")
+    value = int(raw)
+    if maximum is not None and value > maximum:
+        raise ValueError(f"не больше {maximum}")
+    return value
+
+
+def parse_user_date(text: str) -> str:
+    """Проверить дату, введённую вручную, и вернуть её в формате ДД-ММ-ГГГГ."""
+    parsed = parse_date(text)
+    if parsed is None:
+        raise ValueError("нужна дата в формате ДД-ММ-ГГГГ")
+    if parsed > datetime.now().date():
+        raise ValueError("дата в будущем")
+    return format_date(parsed)

@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+offerup.db
+offerup.db-wal
+offerup.db-shm
+*.csv
+*.xlsx
+!data/cities.csv
+.env
