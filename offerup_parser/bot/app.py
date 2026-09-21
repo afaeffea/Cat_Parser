@@ -5,10 +5,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from pathlib import Path
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.exceptions import (
+    TelegramNetworkError,
+    TelegramUnauthorizedError,
+)
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 
@@ -32,7 +37,26 @@ def build_dispatcher(config: BotConfig) -> Dispatcher:
     return dispatcher
 
 
+def warn_if_ephemeral(config: BotConfig) -> None:
+    """Предупредить, если база ляжет на диск, который сотрётся при деплое.
+
+    На хостингах вроде Railway файловая система контейнера одноразовая: при
+    каждом деплое пропадут пресеты, подписки и история показов. Лечится
+    подключением тома и путём к нему в BOT_DB.
+    """
+    path = Path(config.db_path).resolve()
+    project = Path(__file__).resolve().parent.parent.parent
+    if project in path.parents or path.parent == project:
+        log.warning(
+            "база лежит внутри проекта (%s). На хостинге с одноразовым диском "
+            "её сотрёт при следующем деплое вместе с пресетами и подписками. "
+            "Подключите том и укажите путь к нему в BOT_DB, например /data/offerup.db",
+            path,
+        )
+
+
 async def run(config: BotConfig) -> None:
+    warn_if_ephemeral(config)
     bot = Bot(
         token=config.token,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
@@ -66,6 +90,19 @@ def main() -> int:
 
     try:
         asyncio.run(run(config))
+    except TelegramUnauthorizedError:
+        # Самая частая причина падения свежего деплоя — забытая или кривая
+        # переменная окружения. Трейсбек тут ничего не объясняет.
+        print(
+            "Telegram отклонил токен.\n"
+            "Проверьте BOT_TOKEN: на хостинге он задаётся переменной окружения, "
+            "локально — файлом .env. Выдаёт токен @BotFather.",
+            file=sys.stderr,
+        )
+        return 2
+    except TelegramNetworkError as exc:
+        print(f"Нет связи с Telegram: {exc}", file=sys.stderr)
+        return 3
     except KeyboardInterrupt:
         print("\nБот остановлен.", file=sys.stderr)
     return 0
