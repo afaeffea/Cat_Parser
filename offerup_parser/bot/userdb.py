@@ -231,7 +231,7 @@ class SqliteStore:
         self._db: Database | None = None
 
     async def connect(self) -> None:
-        self._db = Database(self.path)
+        self._db = Database(self.path)  # только локальный файл, без PostgreSQL
         log.warning(
             "пользовательские данные: SQLite (%s). Для продакшена задайте DATABASE_URL — "
             "без него профили, пресеты и подписки живут только на этом диске.",

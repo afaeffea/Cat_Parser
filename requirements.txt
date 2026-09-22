@@ -4,9 +4,11 @@ httpx>=0.27
 # Телеграм-бот (python -m offerup_parser bot)
 aiogram>=3.13
 
-# PostgreSQL для пользовательских данных. Без DATABASE_URL бот падает
-# обратно на SQLite и этот пакет не нужен.
+# PostgreSQL. asyncpg — для бота (async), psycopg — для кэша обхода,
+# к которому ходят рабочие потоки парсера. Без DATABASE_URL всё
+# откатывается на SQLite и эти пакеты не нужны.
 asyncpg>=0.29
+psycopg[binary,pool]>=3.1
 
 # Для выгрузки в .xlsx (CSV и JSON работают без него)
 openpyxl>=3.1

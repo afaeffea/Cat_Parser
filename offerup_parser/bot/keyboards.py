@@ -134,17 +134,15 @@ def limit_keyboard() -> InlineKeyboardMarkup:
 def confirm_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="🚀 Запустить поиск", callback_data="go:run")
-    builder.button(text="💾 Сохранить пресет", callback_data="go:save")
     builder.button(text="✏️ Изменить фильтры", callback_data="go:edit")
     builder.button(text=BACK, callback_data="nav:back")
-    builder.button(text="❌ Отмена", callback_data="go:cancel")
-    return _rows(builder, 1, 1, 1, 1, 1)
+    return _rows(builder, 1, 1, 1)
 
 
 def preset_name_keyboard() -> InlineKeyboardMarkup:
-    """Экран ввода названия пресета: можно передумать."""
+    """Последний шаг мастера: имя пресета вводится текстом, кнопка одна."""
     builder = InlineKeyboardBuilder()
-    builder.button(text="🚫 Не сохранять", callback_data="pre:skip")
+    builder.button(text="⏭ Пропустить", callback_data="pre:skip")
     return _rows(builder, 1)
 
 
@@ -323,6 +321,8 @@ STEP_PROMPTS = {
     "reviews": "⭐️ Введите максимально допустимое количество комментариев у продавца:",
     "limit": "📋 Введите максимально допустимое количество объявлений, "
     "которые вы готовы получить:",
+    "preset": "💾 Введите название, чтобы сохранить эти фильтры пресетом "
+    "и запускать их потом одним нажатием.",
 }
 
 CUSTOM_PROMPTS = {
@@ -363,4 +363,6 @@ def keyboard_for(
         return reviews_keyboard()
     if step == "limit":
         return limit_keyboard()
+    if step == "preset":
+        return preset_name_keyboard()
     raise ValueError(f"неизвестный шаг мастера: {step}")

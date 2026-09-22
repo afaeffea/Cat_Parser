@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from datetime import date
 
@@ -22,7 +23,7 @@ from .filters import (
 from .locations import LocationError, load_cities, resolve_targets
 from .robots import DisallowedByRobots
 from .scraper import ScrapeConfig, Scraper
-from .storage import Database, ExportError, build_rows, export
+from .storage import ExportError, build_rows, export, open_cache
 
 log = logging.getLogger("offerup_parser")
 
@@ -48,6 +49,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-v", "--verbose", action="store_true", help="подробный лог")
     parser.add_argument(
         "--db", default="offerup.db", help="файл базы (по умолчанию offerup.db)"
+    )
+    parser.add_argument(
+        "--database-url",
+        default=os.environ.get("DATABASE_URL") or None,
+        help="DSN PostgreSQL; по умолчанию берётся из DATABASE_URL",
     )
 
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -258,7 +264,7 @@ def cmd_scrape(args: argparse.Namespace) -> int:
         delay=args.delay,
         proxy=args.proxy,
         respect_robots=not args.ignore_robots,
-    ) as client, Database(args.db) as database:
+    ) as client, open_cache(args.database_url, args.db) as database:
         scraper = Scraper(client, database, config, progress=progress)
         listings = scraper.run()
 
@@ -284,7 +290,7 @@ def cmd_scrape(args: argparse.Namespace) -> int:
 
 def cmd_export(args: argparse.Namespace) -> int:
     listing_filter = build_filter(args)
-    with Database(args.db) as database:
+    with open_cache(args.database_url, args.db) as database:
         listings = list(database.iter_listings(category_prefix=args.category))
 
     rows = build_rows(listings, listing_filter)

@@ -15,7 +15,7 @@ from typing import AsyncIterator
 from ..client import OfferUpClient
 from ..models import Listing, SearchLocation
 from ..scraper import ScrapeConfig, Scraper
-from ..storage import Database
+from ..storage import open_cache
 from .state import FilterState
 
 log = logging.getLogger(__name__)
@@ -34,6 +34,8 @@ class SearchSettings:
     """Настройки прогона, не относящиеся к фильтрам."""
 
     locations: list[SearchLocation] = field(default_factory=list)
+    # Кэш обхода: PostgreSQL при заданном DSN, иначе файл SQLite.
+    database_url: str | None = None
     db_path: str = "offerup.db"
     delay: float = 0.25
     workers: int = 4
@@ -121,8 +123,8 @@ class SearchRun:
 
         def work() -> None:
             try:
-                with OfferUpClient(delay=self.settings.delay) as client, Database(
-                    self.settings.db_path
+                with OfferUpClient(delay=self.settings.delay) as client, open_cache(
+                    self.settings.database_url, self.settings.db_path
                 ) as database:
                     scraper = Scraper(
                         client,

@@ -158,6 +158,76 @@ def _parse_iso(value: str | None) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def _seller_from_row(row: Any) -> Seller:
+    """Собрать продавца из строки таблицы sellers (общее для обоих бэкендов)."""
+    return Seller(
+        seller_id=row["seller_id"],
+        name=row["name"],
+        items_sold=row["items_sold"] or 0,
+        items_purchased=row["items_purchased"] or 0,
+        rating_avg=row["rating_avg"],
+        reviews_count=row["reviews_count"] or 0,
+        joined=row["joined"],
+        is_business=bool(row["is_business"]),
+        is_premium=bool(row["is_premium"]),
+        is_verified=bool(row["is_verified"]),
+        active_listings=row["active_listings"] or 0,
+        active_listings_exact=bool(row["active_listings_exact"]),
+        last_active=row["last_active"],
+        response_time=row["response_time"],
+        location=row["location"],
+        avatar_url=row["avatar_url"],
+        fetched_at=row["fetched_at"] or "",
+    )
+
+
+def _listing_from_row(row: Any) -> Listing:
+    """Собрать объявление из строки JOIN-запроса listings + sellers."""
+    seller = None
+    if row["seller_id"]:
+        seller = Seller(
+            seller_id=row["seller_seller_id"] or row["seller_id"],
+            name=row["seller_name"],
+            items_sold=row["seller_items_sold"] or 0,
+            items_purchased=row["seller_items_purchased"] or 0,
+            rating_avg=row["seller_rating_avg"],
+            reviews_count=row["seller_reviews_count"] or 0,
+            joined=row["seller_joined"],
+            is_business=bool(row["seller_is_business"]),
+            is_premium=bool(row["seller_is_premium"]),
+            is_verified=bool(row["seller_is_verified"]),
+            active_listings=row["seller_active_listings"] or 0,
+            active_listings_exact=bool(row["seller_active_listings_exact"]),
+            last_active=row["seller_last_active"],
+            response_time=row["seller_response_time"],
+            location=row["seller_location"],
+            avatar_url=row["seller_avatar_url"],
+            fetched_at=row["seller_fetched_at"] or "",
+        )
+    return Listing(
+        listing_id=row["listing_id"],
+        title=row["title"],
+        price=row["price"],
+        original_price=row["original_price"],
+        condition=row["condition"],
+        category_id=row["category_id"],
+        category_path=row["category_path"],
+        description=row["description"],
+        post_date=row["post_date"],
+        state=row["state"],
+        location_name=row["location_name"],
+        latitude=row["latitude"],
+        longitude=row["longitude"],
+        shipping_enabled=bool(row["shipping_enabled"]),
+        local_pickup=bool(row["local_pickup"]),
+        photo_url=row["photo_url"],
+        photo_count=row["photo_count"] or 0,
+        seller=seller,
+        source_city=row["source_city"],
+        scraped_at=row["scraped_at"] or "",
+    )
+
+
 class Database:
     """Обёртка над SQLite, безопасная для обращения из нескольких потоков."""
 
@@ -227,25 +297,7 @@ class Database:
             fetched = _parse_iso(row["fetched_at"])
             if fetched is None or _utcnow() - fetched > timedelta(hours=max_age_hours):
                 return None
-        return Seller(
-            seller_id=row["seller_id"],
-            name=row["name"],
-            items_sold=row["items_sold"],
-            items_purchased=row["items_purchased"],
-            rating_avg=row["rating_avg"],
-            reviews_count=row["reviews_count"],
-            joined=row["joined"],
-            is_business=bool(row["is_business"]),
-            is_premium=bool(row["is_premium"]),
-            is_verified=bool(row["is_verified"]),
-            active_listings=row["active_listings"] or 0,
-            active_listings_exact=bool(row["active_listings_exact"]),
-            last_active=row["last_active"],
-            response_time=row["response_time"],
-            location=row["location"],
-            avatar_url=row["avatar_url"],
-            fetched_at=row["fetched_at"] or "",
-        )
+        return _seller_from_row(row)
 
     # -- объявления ----------------------------------------------------------
 
@@ -310,63 +362,7 @@ class Database:
             rows = self._conn.execute(query, params).fetchall()
 
         for row in rows:
-            seller = None
-            if row["seller_id"]:
-                seller = Seller(
-                    seller_id=row["seller_seller_id"] or row["seller_id"],
-                    name=row["seller_name"],
-                    items_sold=row["seller_items_sold"] or 0,
-                    items_purchased=row["seller_items_purchased"] or 0,
-                    rating_avg=row["seller_rating_avg"],
-                    reviews_count=row["seller_reviews_count"] or 0,
-                    joined=row["seller_joined"],
-                    is_business=bool(row["seller_is_business"]),
-                    is_premium=bool(row["seller_is_premium"]),
-                    is_verified=bool(row["seller_is_verified"]),
-                    active_listings=row["seller_active_listings"] or 0,
-                    active_listings_exact=bool(row["seller_active_listings_exact"]),
-                    last_active=row["seller_last_active"],
-                    response_time=row["seller_response_time"],
-                    location=row["seller_location"],
-                    avatar_url=row["seller_avatar_url"],
-                    fetched_at=row["seller_fetched_at"] or "",
-                )
-            yield Listing(
-                listing_id=row["listing_id"],
-                title=row["title"],
-                price=row["price"],
-                original_price=row["original_price"],
-                condition=row["condition"],
-                category_id=row["category_id"],
-                category_path=row["category_path"],
-                description=row["description"],
-                post_date=row["post_date"],
-                state=row["state"],
-                location_name=row["location_name"],
-                latitude=row["latitude"],
-                longitude=row["longitude"],
-                shipping_enabled=bool(row["shipping_enabled"]),
-                local_pickup=bool(row["local_pickup"]),
-                photo_url=row["photo_url"],
-                photo_count=row["photo_count"] or 0,
-                seller=seller,
-                source_city=row["source_city"],
-                scraped_at=row["scraped_at"] or "",
-            )
-
-    def bump_views(self, listing_id: str) -> int:
-        """Отметить показ объявления и вернуть, сколько раз его показывали ДО этого."""
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT views FROM listing_views WHERE listing_id = ?", (listing_id,)
-            ).fetchone()
-            previous = int(row["views"] or 0) if row else 0
-            self._conn.execute(
-                "INSERT OR REPLACE INTO listing_views (listing_id, views) VALUES (?, ?)",
-                (listing_id, previous + 1),
-            )
-            self._conn.commit()
-        return previous
+            yield _listing_from_row(row)
 
     # -- история показов -----------------------------------------------------
 
@@ -540,6 +536,218 @@ class Database:
                 (category_id, zip_code),
             ).fetchone()
         return int(row["page"] or 0) if row else 0
+
+
+# -- PostgreSQL -------------------------------------------------------------
+
+POSTGRES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sellers (
+    seller_id             TEXT PRIMARY KEY,
+    name                  TEXT,
+    items_sold            INTEGER NOT NULL DEFAULT 0,
+    items_purchased       INTEGER NOT NULL DEFAULT 0,
+    rating_avg            DOUBLE PRECISION,
+    reviews_count         INTEGER NOT NULL DEFAULT 0,
+    joined                TEXT,
+    is_business           BOOLEAN NOT NULL DEFAULT FALSE,
+    is_premium            BOOLEAN NOT NULL DEFAULT FALSE,
+    is_verified           BOOLEAN NOT NULL DEFAULT FALSE,
+    active_listings       INTEGER NOT NULL DEFAULT 0,
+    active_listings_exact BOOLEAN NOT NULL DEFAULT TRUE,
+    last_active           TEXT,
+    response_time         TEXT,
+    location              TEXT,
+    avatar_url            TEXT,
+    fetched_at            TEXT
+);
+
+CREATE TABLE IF NOT EXISTS listings (
+    listing_id       TEXT PRIMARY KEY,
+    title            TEXT,
+    price            DOUBLE PRECISION,
+    original_price   DOUBLE PRECISION,
+    condition        INTEGER,
+    category_id      TEXT,
+    category_path    TEXT,
+    description      TEXT,
+    post_date        TEXT,
+    state            TEXT,
+    location_name    TEXT,
+    latitude         DOUBLE PRECISION,
+    longitude        DOUBLE PRECISION,
+    shipping_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    local_pickup     BOOLEAN NOT NULL DEFAULT FALSE,
+    photo_url        TEXT,
+    photo_count      INTEGER NOT NULL DEFAULT 0,
+    seller_id        TEXT,
+    source_city      TEXT,
+    scraped_at       TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_listings_seller ON listings (seller_id);
+CREATE INDEX IF NOT EXISTS idx_listings_category ON listings (category_id);
+
+CREATE TABLE IF NOT EXISTS crawl_state (
+    category_id TEXT    NOT NULL,
+    zip_code    TEXT    NOT NULL,
+    page        INTEGER NOT NULL,
+    tiles       INTEGER NOT NULL DEFAULT 0,
+    done_at     TEXT,
+    PRIMARY KEY (category_id, zip_code, page)
+);
+"""
+
+
+class PostgresDatabase:
+    """Кэш обхода в PostgreSQL — тот же интерфейс, что у SQLite-версии.
+
+    Обращения идут из рабочих потоков парсера, поэтому используется
+    потокобезопасный пул соединений, а не одно общее.
+    """
+
+    def __init__(self, dsn: str, pool_size: int = 8) -> None:
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+
+        # Railway отдаёт DSN вида postgres://…, psycopg ждёт postgresql://.
+        self.dsn = dsn.replace("postgres://", "postgresql://", 1)
+        self._pool = ConnectionPool(
+            self.dsn, min_size=1, max_size=pool_size, kwargs={"row_factory": dict_row}
+        )
+        self._pool.wait(timeout=30)
+        with self._pool.connection() as connection:
+            connection.execute(POSTGRES_SCHEMA)
+
+    def __enter__(self) -> "PostgresDatabase":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._pool.close()
+
+    # -- продавцы ------------------------------------------------------------
+
+    def upsert_seller(self, seller: Seller) -> None:
+        columns = ", ".join(SELLER_COLUMNS)
+        placeholders = ", ".join(["%s"] * len(SELLER_COLUMNS))
+        updates = ", ".join(
+            f"{c} = EXCLUDED.{c}" for c in SELLER_COLUMNS if c != "seller_id"
+        )
+        values = [getattr(seller, column) for column in SELLER_COLUMNS]
+        with self._pool.connection() as connection:
+            connection.execute(
+                f"INSERT INTO sellers ({columns}) VALUES ({placeholders}) "
+                f"ON CONFLICT (seller_id) DO UPDATE SET {updates}",
+                values,
+            )
+
+    def get_seller(self, seller_id: str, max_age_hours: float | None = None) -> Seller | None:
+        with self._pool.connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM sellers WHERE seller_id = %s", (seller_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        if max_age_hours is not None:
+            fetched = _parse_iso(row["fetched_at"])
+            if fetched is None or _utcnow() - fetched > timedelta(hours=max_age_hours):
+                return None
+        return _seller_from_row(row)
+
+    # -- объявления ----------------------------------------------------------
+
+    def upsert_listing(self, listing: Listing) -> None:
+        if listing.seller is not None:
+            self.upsert_seller(listing.seller)
+        columns = ", ".join(LISTING_COLUMNS)
+        placeholders = ", ".join(["%s"] * len(LISTING_COLUMNS))
+        updates = ", ".join(
+            f"{c} = EXCLUDED.{c}" for c in LISTING_COLUMNS if c != "listing_id"
+        )
+        values = [
+            listing.listing_id, listing.title, listing.price, listing.original_price,
+            listing.condition, listing.category_id, listing.category_path,
+            listing.description, listing.post_date, listing.state, listing.location_name,
+            listing.latitude, listing.longitude, bool(listing.shipping_enabled),
+            bool(listing.local_pickup), listing.photo_url, listing.photo_count,
+            listing.seller.seller_id if listing.seller else None,
+            listing.source_city, listing.scraped_at,
+        ]
+        with self._pool.connection() as connection:
+            connection.execute(
+                f"INSERT INTO listings ({columns}) VALUES ({placeholders}) "
+                f"ON CONFLICT (listing_id) DO UPDATE SET {updates}",
+                values,
+            )
+
+    def has_listing(self, listing_id: str, max_age_hours: float | None = None) -> bool:
+        with self._pool.connection() as connection:
+            row = connection.execute(
+                "SELECT scraped_at FROM listings WHERE listing_id = %s", (listing_id,)
+            ).fetchone()
+        if row is None:
+            return False
+        if max_age_hours is None:
+            return True
+        scraped = _parse_iso(row["scraped_at"])
+        return scraped is not None and _utcnow() - scraped <= timedelta(hours=max_age_hours)
+
+    def iter_listings(
+        self, listing_ids: Iterable[str] | None = None, category_prefix: str | None = None
+    ) -> Iterator[Listing]:
+        query = (
+            "SELECT l.*, "
+            + ", ".join(f"s.{column} AS seller_{column}" for column in SELLER_COLUMNS)
+            + " FROM listings l LEFT JOIN sellers s ON s.seller_id = l.seller_id"
+        )
+        params: list[Any] = []
+        conditions: list[str] = []
+        if listing_ids is not None:
+            ids = list(listing_ids)
+            if not ids:
+                return
+            conditions.append("l.listing_id = ANY(%s)")
+            params.append(ids)
+        if category_prefix:
+            conditions.append("(l.category_id = %s OR l.category_id LIKE %s)")
+            params.extend([category_prefix, f"{category_prefix}.%"])
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+
+        with self._pool.connection() as connection:
+            rows = connection.execute(query, params).fetchall()
+        for row in rows:
+            yield _listing_from_row(row)
+
+    # -- состояние обхода ----------------------------------------------------
+
+    def mark_page(self, category_id: str, zip_code: str, page: int, tiles: int) -> None:
+        with self._pool.connection() as connection:
+            connection.execute(
+                "INSERT INTO crawl_state (category_id, zip_code, page, tiles, done_at) "
+                "VALUES (%s, %s, %s, %s, %s) "
+                "ON CONFLICT (category_id, zip_code, page) DO UPDATE "
+                "SET tiles = EXCLUDED.tiles, done_at = EXCLUDED.done_at",
+                (category_id, zip_code, page, tiles, _utcnow().isoformat()),
+            )
+
+    def last_page(self, category_id: str, zip_code: str) -> int:
+        with self._pool.connection() as connection:
+            row = connection.execute(
+                "SELECT MAX(page) AS page FROM crawl_state "
+                "WHERE category_id = %s AND zip_code = %s",
+                (category_id, zip_code),
+            ).fetchone()
+        return int(row["page"] or 0) if row and row["page"] is not None else 0
+
+
+def open_cache(database_url: str | None, sqlite_path: str | Path = "offerup.db"):
+    """Кэш обхода: PostgreSQL при наличии DSN, иначе локальный SQLite."""
+    if database_url:
+        return PostgresDatabase(database_url)
+    return Database(sqlite_path)
 
 
 # -- выгрузка ---------------------------------------------------------------

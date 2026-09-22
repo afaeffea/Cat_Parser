@@ -37,7 +37,6 @@ from .keyboards import (
     menu_keyboard,
     mode_keyboard,
     platforms_keyboard,
-    preset_name_keyboard,
     presets_keyboard,
     repeat_keyboard,
     searching_keyboard,
@@ -189,7 +188,7 @@ async def show_step(message: Message, fsm: FSMContext, step: str, new: bool = Fa
     """Показать очередной шаг мастера."""
     state = await get_state(fsm)
     scope = await current_scope(fsm)
-    await fsm.update_data(step=step)
+    await fsm.update_data(step=step, typing=None)
     await fsm.set_state(Wizard.choosing)
 
     markup = keyboard_for(step, state, scope, scope_page(scope), with_presets=True)
@@ -198,6 +197,12 @@ async def show_step(message: Message, fsm: FSMContext, step: str, new: bool = Fa
     text = f"{done}\n\n{STEP_PROMPTS[step]}" if done else STEP_PROMPTS[step]
     if step == "city":
         text += f"\n\nСейчас выбрано: {scope_title(scope)}"
+    if step == "preset":
+        # Имя вводится текстом, поэтому сразу переводим бота в ожидание ввода:
+        # пользователю не нужно ничего нажимать, чтобы начать печатать.
+        text = f"{state.render(scope_title(scope))}\n\n{STEP_PROMPTS[step]}"
+        await fsm.update_data(typing="preset")
+        await fsm.set_state(Wizard.typing)
 
     if new:
         await media.send(message, text, markup)
@@ -522,7 +527,7 @@ async def on_limit(callback: CallbackQuery, state: FSMContext) -> None:
         filters.newest_first = False
         filters.limit = int(value)
     await save_state(state, filters)
-    await show_summary(callback.message, state)
+    await advance(callback.message, state, "limit")
     await callback.answer()
 
 
@@ -592,37 +597,21 @@ async def save_preset(message: Message, state: FSMContext, name: str) -> None:
     await store.save_preset(chat_id, clean, filters.to_dict(), scope)
 
     await state.set_state(Wizard.choosing)
-    await state.update_data(typing=None)
+    await state.update_data(typing=None, step="summary")
     await media.send(
         message,
-        f"💾 Пресет «{clean}» сохранён.\n\n{filters.render()}\n\n"
-        f"🌎 Область поиска: {scope_title(scope)}",
+        f"💾 Пресет «{clean}» сохранён.\n\n{filters.render(scope_title(scope))}",
         confirm_keyboard(),
     )
 
 
-@router.callback_query(F.data == "go:save")
-async def on_save_preset(callback: CallbackQuery, state: FSMContext) -> None:
-    filters = await get_state(state)
-    scope = await current_scope(state)
-    await state.update_data(typing="preset")
-    await state.set_state(Wizard.typing)
-    # Фильтры остаются перед глазами — видно, что именно сохраняешь.
-    await media.update(
-        callback.message,
-        f"{filters.render(scope_title(scope))}\n\n💾 Введите название пресета:",
-        preset_name_keyboard(),
-    )
-    await callback.answer()
-
-
 @router.callback_query(F.data == "pre:skip")
 async def on_skip_preset(callback: CallbackQuery, state: FSMContext) -> None:
-    """Передумал сохранять — возвращаемся к экрану запуска."""
+    """Пресет не нужен — сразу к экрану запуска."""
     await state.set_state(Wizard.choosing)
     await state.update_data(typing=None)
     await show_summary(callback.message, state)
-    await callback.answer("Не сохраняем")
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("pre:"))
@@ -720,13 +709,6 @@ async def on_edit(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
-@router.callback_query(F.data == "go:cancel")
-async def on_cancel(callback: CallbackQuery, state: FSMContext) -> None:
-    await state.clear()
-    await media.update(callback.message, "Отменено. «🔍 Новый поиск» — начать заново.")
-    await callback.answer()
-
-
 @router.callback_query(F.data == "go:run")
 async def on_run(callback: CallbackQuery, state: FSMContext) -> None:
     chat_id = callback.message.chat.id
@@ -744,6 +726,7 @@ async def on_run(callback: CallbackQuery, state: FSMContext) -> None:
     scope = await current_scope(state)
     settings = SearchSettings(
         locations=scope_locations(scope),
+        database_url=config.database_url if config else None,
         db_path=db_path(),
         delay=config.delay if config else 0.25,
         workers=config.workers if config else 4,
