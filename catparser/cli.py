@@ -9,8 +9,9 @@ import sys
 from datetime import date
 
 from . import __version__
-from .categories import CategoryError, fetch_taxonomy
-from .client import Blocked, OfferUpClient
+from .net.client import Blocked
+from .platforms import UnknownPlatform, create as create_platform, default_key, titles
+from .taxonomy import CategoryError
 from .filters import (
     MAX_EXACT_ACTIVE_LISTINGS,
     FilterError,
@@ -21,34 +22,41 @@ from .filters import (
     resolve_sales_field,
 )
 from .locations import LocationError, load_cities, resolve_targets
-from .robots import DisallowedByRobots
+from .net.robots import DisallowedByRobots
 from .scraper import ScrapeConfig, Scraper
 from .storage import ExportError, build_rows, export, open_cache
 
-log = logging.getLogger("offerup_parser")
+log = logging.getLogger("catparser")
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python -m offerup_parser",
+        prog="python -m catparser",
         description="Парсер объявлений OfferUp: обход по категориям "
         "и фильтр по числу продаж продавца.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Примеры:\n"
-            "  python -m offerup_parser categories\n"
-            "  python -m offerup_parser cities\n"
-            "  python -m offerup_parser scrape -c electronics-and-media "
+            "  python -m catparser categories\n"
+            "  python -m catparser cities\n"
+            "  python -m catparser scrape -c electronics-and-media "
             "--zip 90012 --sales 0-20 --max-pages 2 -o results.csv\n"
-            "  python -m offerup_parser scrape -c 1 --city miami seattle "
+            "  python -m catparser scrape -c 1 --city miami seattle "
             "--sales 0-20 --subcategories -o out.xlsx\n"
-            "  python -m offerup_parser export --sales 0-5 -o новички.csv\n"
+            "  python -m catparser export --sales 0-5 -o новички.csv\n"
         ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("-v", "--verbose", action="store_true", help="подробный лог")
     parser.add_argument(
         "--db", default="offerup.db", help="файл базы (по умолчанию offerup.db)"
+    )
+    parser.add_argument(
+        "-p",
+        "--platform",
+        default=default_key(),
+        choices=sorted(titles()),
+        help="площадка для парсинга (по умолчанию %(default)s)",
     )
     parser.add_argument(
         "--database-url",
@@ -217,8 +225,8 @@ def build_filter(args: argparse.Namespace) -> ListingFilter:
 
 
 def cmd_categories(args: argparse.Namespace) -> int:
-    with OfferUpClient(delay=0.5) as client:
-        taxonomy = fetch_taxonomy(client, force_refresh=args.refresh)
+    with create_platform(args.platform, delay=0.5) as platform:
+        taxonomy = platform.taxonomy(force_refresh=args.refresh)
     print(taxonomy.render(show_children=not args.flat))
     print(f"\nвсего категорий: {len(taxonomy)}")
     return 0
@@ -260,12 +268,13 @@ def cmd_scrape(args: argparse.Namespace) -> int:
     def progress(label: str, current: int, total: int) -> None:
         print(f"  {label}: {current}/{total}", flush=True)
 
-    with OfferUpClient(
+    with create_platform(
+        args.platform,
         delay=args.delay,
         proxy=args.proxy,
         respect_robots=not args.ignore_robots,
-    ) as client, open_cache(args.database_url, args.db) as database:
-        scraper = Scraper(client, database, config, progress=progress)
+    ) as platform, open_cache(args.database_url, args.db) as database:
+        scraper = Scraper(platform, database, config, progress=progress)
         listings = scraper.run()
 
     rows = build_rows(listings, listing_filter)
@@ -283,7 +292,10 @@ def cmd_scrape(args: argparse.Namespace) -> int:
     print(f"ошибок:             {stats.failed}")
     print(f"прошло фильтр:      {stats.matched}")
     print(f"городов пройдено:   {stats.cities_visited}")
-    print(f"HTTP-запросов:      {client.stats['requests']} (повторов: {client.stats['retries']})")
+    print(
+        f"HTTP-запросов:      {platform.stats['requests']} "
+        f"(повторов: {platform.stats['retries']})"
+    )
     print(f"\nзаписано строк: {len(rows)} -> {target}")
     return 0
 
@@ -331,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return COMMANDS[args.command](args)
-    except (FilterError, LocationError, CategoryError, ExportError) as exc:
+    except (FilterError, LocationError, CategoryError, ExportError, UnknownPlatform) as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)
         return 2
     except DisallowedByRobots as exc:

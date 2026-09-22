@@ -55,7 +55,8 @@ def format_date(value: date) -> str:
 class FilterState:
     """Что выбрал пользователь. Сериализуется в FSM-хранилище aiogram."""
 
-    platform: str = "OFFERUP"
+    # Ключ площадки из реестра `platforms`, не подпись.
+    platform: str = "offerup"
     categories: list[str] = field(default_factory=list)
     sales: str = "0-1"
     shipping_only: bool = False
@@ -197,16 +198,23 @@ class FilterState:
 
         return []
 
+    @property
+    def platform_title(self) -> str:
+        """Подпись площадки для сводки; ключ в интерфейсе не показываем."""
+        from ..platforms import titles
+
+        return titles().get(self.platform, self.platform.upper())
+
     def progress(self, step: str, scope_title: str = "") -> str:
         """Что уже выбрано к моменту шага `step` — показывается над вопросом."""
-        lines = ["🌐 Площадка:", f"┗ {self.platform}"]
+        lines = ["🌐 Площадка:", f"┗ {self.platform_title}"]
         for done in STEPS[: STEPS.index(step)]:
             lines.extend(self.line_for(done, scope_title))
         return "\n".join(lines)
 
     def render(self, scope_title: str = "") -> str:
         """Блок с фильтрами в том виде, в каком его показывает бот."""
-        lines = ["🎛️ Фильтры:", "🌐 Площадка:", f"┗ {self.platform}"]
+        lines = ["🎛️ Фильтры:", "🌐 Площадка:", f"┗ {self.platform_title}"]
         for step in STEPS:
             if step == "city" and not scope_title:
                 continue  # область поиска печатается отдельной строкой ниже

@@ -1,10 +1,17 @@
-"""HTTP-клиент для OfferUp: гео-cookie, вежливые паузы, ретраи, детект блокировок."""
+"""HTTP-клиент: вежливые паузы, ретраи, соблюдение robots.txt, детект блокировок.
+
+Ничего не знает о конкретной площадке — адреса и cookie задаёт вызывающий код
+(`platforms/<имя>`). Разбор `__NEXT_DATA__` оставлен здесь, потому что на нём
+держится детект challenge: страница без этого блока почти всегда означает,
+что нас завернули.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
 import random
+import re
 import threading
 import time
 import urllib.parse
@@ -12,9 +19,6 @@ from typing import Any
 
 import httpx
 
-from . import BASE_URL
-from .models import SearchLocation
-from .nextdata import NextDataMissing, extract_next_data
 from .robots import RobotsPolicy
 from .useragents import browser_headers, random_user_agent
 
@@ -56,11 +60,32 @@ class _RateLimiter:
             time.sleep(sleep_for)
 
 
-class OfferUpClient:
-    """Тонкая обёртка над `httpx.Client`, знающая про особенности OfferUp."""
+class NextDataMissing(RuntimeError):
+    """На странице нет `__NEXT_DATA__` — обычно это challenge или 404."""
+
+
+NEXT_DATA_RE = re.compile(
+    r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S
+)
+
+
+def extract_next_data(html: str) -> dict[str, Any]:
+    """Вырезать и разобрать серверный JSON страницы Next.js."""
+    match = NEXT_DATA_RE.search(html)
+    if match is None:
+        raise NextDataMissing("на странице нет блока __NEXT_DATA__")
+    try:
+        return json.loads(match.group(1))
+    except json.JSONDecodeError as exc:  # усечённый ответ, оборванное соединение
+        raise NextDataMissing(f"__NEXT_DATA__ не разобрался как JSON: {exc}") from exc
+
+
+class HttpClient:
+    """Тонкая обёртка над `httpx.Client` с темпом запросов и ретраями."""
 
     def __init__(
         self,
+        base_url: str = "",
         delay: float = 1.0,
         timeout: float = 45.0,
         max_retries: int = 3,
@@ -68,6 +93,7 @@ class OfferUpClient:
         respect_robots: bool = True,
         rotate_user_agent: bool = True,
     ) -> None:
+        self.base_url = base_url
         self.max_retries = max_retries
         self.rotate_user_agent = rotate_user_agent
         self._limiter = _RateLimiter(delay)
@@ -77,14 +103,18 @@ class OfferUpClient:
             follow_redirects=True,
             proxy=proxy,
         )
-        self.robots = RobotsPolicy.fetch(timeout=timeout) if respect_robots else RobotsPolicy([])
+        self.robots = (
+            RobotsPolicy.fetch(base_url, timeout=timeout)
+            if respect_robots and base_url
+            else RobotsPolicy([])
+        )
         self._location: SearchLocation | None = None
         self.stats = {"requests": 0, "retries": 0, "blocked": 0}
         self._stats_lock = threading.Lock()
 
     # -- контекстный менеджер ------------------------------------------------
 
-    def __enter__(self) -> "OfferUpClient":
+    def __enter__(self) -> "HttpClient":
         return self
 
     def __exit__(self, *exc_info: object) -> None:
@@ -93,24 +123,11 @@ class OfferUpClient:
     def close(self) -> None:
         self._client.close()
 
-    # -- геолокация ----------------------------------------------------------
+    # -- cookies -------------------------------------------------------------
 
-    @property
-    def location(self) -> SearchLocation | None:
-        return self._location
-
-    def set_location(self, location: SearchLocation) -> None:
-        """Выставить cookie `ou.location`.
-
-        Без неё OfferUp определяет город по IP: за пределами США это даёт пустую
-        ленту, поэтому вызов обязателен перед любым обходом.
-        """
-        value = urllib.parse.quote(
-            json.dumps(location.as_cookie_value(), separators=(",", ":")), safe=""
-        )
-        self._client.cookies.set("ou.location", value, domain=".offerup.com", path="/")
-        self._location = location
-        log.debug("локация выставлена: %s", location.label)
+    def set_cookie(self, name: str, value: str, domain: str, path: str = "/") -> None:
+        """Выставить cookie сессии. Чем она управляет — дело площадки."""
+        self._client.cookies.set(name, value, domain=domain, path=path)
 
     # -- запросы -------------------------------------------------------------
 
@@ -159,22 +176,6 @@ class OfferUpClient:
         with self._stats_lock:
             self.stats["blocked"] += 1
         raise Blocked(f"не удалось получить {url}: {last_error}")
-
-    # -- утилиты -------------------------------------------------------------
-
-    @staticmethod
-    def category_url(slug: str, page: int = 1) -> str:
-        """`page` — единственный параметр, разрешённый robots.txt для /c/."""
-        url = f"{BASE_URL}/c/{slug}"
-        return url if page <= 1 else f"{url}?page={page}"
-
-    @staticmethod
-    def listing_url(listing_id: str) -> str:
-        return f"{BASE_URL}/item/detail/{listing_id}"
-
-    @staticmethod
-    def profile_url(seller_id: str) -> str:
-        return f"{BASE_URL}/p/{seller_id}"
 
 
 class _Retryable(RuntimeError):

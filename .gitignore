@@ -6,4 +6,5 @@ offerup.db-shm
 *.csv
 *.xlsx
 !data/cities.csv
+data/categories_*.json
 .env

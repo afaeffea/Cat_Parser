@@ -1,4 +1,4 @@
-"""Точка входа: python -m offerup_parser"""
+"""Точка входа: python -m catparser"""
 
 from __future__ import annotations
 

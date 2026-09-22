@@ -1,5 +1,9 @@
 """Оркестрация обхода: города × категории → лента → детали → фильтр → результат.
 
+Модуль ничего не знает о конкретном сайте: за адреса, гео и разбор страниц
+отвечает объект площадки (`platforms.Platform`). Чтобы подключить новый сайт,
+править этот файл не нужно.
+
 Обход идёт «по кругу»: сначала первая страница ленты в каждом городе, затем
 вторая и так далее. Это даёт три вещи сразу:
   * первые карточки появляются через секунды, а не после полного обхода;
@@ -20,13 +24,13 @@ from datetime import date
 from pathlib import Path
 from typing import Callable, Iterator
 
-from .categories import Category, Taxonomy, expand, fetch_taxonomy
-from .client import Blocked, OfferUpClient
-from .feed import MAX_PAGES, parse_feed_page
 from .filters import ListingFilter, to_date
-from .listing import ListingParseError, fetch_listing, fetch_seller
 from .models import Listing, SearchLocation
+from .platforms import Platform
+from .platforms.offerup.listing import ListingParseError
+from .net.client import Blocked
 from .storage import Database
+from .taxonomy import Category, Taxonomy, expand
 
 log = logging.getLogger(__name__)
 
@@ -99,12 +103,12 @@ class Scraper:
 
     def __init__(
         self,
-        client: OfferUpClient,
+        platform: Platform,
         database: Database,
         config: ScrapeConfig,
         progress: ProgressHook | None = None,
     ) -> None:
-        self.client = client
+        self.platform = platform
         self.db = database
         self.config = config
         self.progress = progress
@@ -150,7 +154,8 @@ class Scraper:
         result: list[Category] = []
         seen: set[str] = set()
         for key in self.config.categories:
-            for category in expand(taxonomy.get(key), self.config.subcategories):
+            root = self.platform.resolve_category(taxonomy, key)
+            for category in expand(root, self.config.subcategories):
                 if category.id not in seen:
                     seen.add(category.id)
                     result.append(category)
@@ -169,7 +174,7 @@ class Scraper:
 
     def _plan(self, categories: list[Category]) -> Iterator[tuple[int, SearchLocation, Category]]:
         """Страница за страницей, по кругу через все города и категории."""
-        for page in range(1, min(self.config.max_pages, MAX_PAGES) + 1):
+        for page in range(1, min(self.config.max_pages, self.platform.max_pages) + 1):
             for location in self.config.locations:
                 for category in categories:
                     yield page, location, category
@@ -182,14 +187,11 @@ class Scraper:
             return []
 
         try:
-            data = self.client.get_next_data(
-                category.feed_url(page, self.config.condition)
-            )
+            tiles = self.platform.feed_page(category, page, self.config.condition)
         except Blocked as exc:
             log.warning("лента %s / %s стр.%d: %s", category.label, location.city, page, exc)
             return []
 
-        tiles = parse_feed_page(data)
         self.stats.pages += 1
         self.stats.tiles += len(tiles)
         self.db.mark_page(category.id, location.zip_code, page, len(tiles))
@@ -305,7 +307,7 @@ class Scraper:
 
     def _fetch_one(self, listing_id: str, location: SearchLocation) -> Listing | None:
         try:
-            listing = fetch_listing(self.client, listing_id)
+            listing = self.platform.fetch_listing(listing_id)
         except (Blocked, ListingParseError) as exc:
             with self._stats_lock:
                 self.stats.failed += 1
@@ -337,7 +339,7 @@ class Scraper:
             return seller
 
         try:
-            recovered = fetch_seller(self.client, seller.seller_id)
+            recovered = self.platform.fetch_seller(seller.seller_id)
         except Blocked as exc:
             log.debug("профиль %s недоступен: %s", seller.seller_id, exc)
             return seller
@@ -347,7 +349,7 @@ class Scraper:
 
     def stream(self, taxonomy: Taxonomy | None = None) -> Iterator[Listing]:
         """Отдавать подходящие объявления по мере обхода."""
-        taxonomy = taxonomy or fetch_taxonomy(self.client)
+        taxonomy = taxonomy or self.platform.taxonomy()
         categories = self.targets(taxonomy)
         cap = self._page_cap()
         visited: set[str] = set()
@@ -363,7 +365,7 @@ class Scraper:
             if (category.id, location.zip_code) in self._exhausted:
                 continue
 
-            self.client.set_location(location)
+            self.platform.use_location(location)
             if location.zip_code not in visited:
                 visited.add(location.zip_code)
                 self.stats.cities_visited = len(visited)

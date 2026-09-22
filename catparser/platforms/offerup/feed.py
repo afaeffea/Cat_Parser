@@ -8,25 +8,10 @@ AD_3P_GOOGLE_DISPLAY), её отбрасываем. Данных о продав
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 
+from ...models import FeedTile
 from .nextdata import page_props
-
-# Потолок сайта: props.pageProps.paginatedOptions.pageNumberLimit
-MAX_PAGES = 50
-
-
-@dataclass
-class FeedTile:
-    """Краткая карточка из ленты — то немногое, что отдаёт сама лента."""
-
-    listing_id: str
-    title: str | None = None
-    price: float | None = None
-    location_name: str | None = None
-    image_url: str | None = None
-
 
 def _to_float(value: Any) -> float | None:
     """Цены приходят строками ("700"), иногда с $ и запятыми."""

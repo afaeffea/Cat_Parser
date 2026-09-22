@@ -77,7 +77,7 @@ def find_location(query: str, cities: list[SearchLocation] | None = None) -> Sea
         )
     raise LocationError(
         f"город '{query}' не найден в списке. "
-        "Посмотрите доступные: python -m offerup_parser cities"
+        "Посмотрите доступные: python -m catparser cities"
     )
 
 

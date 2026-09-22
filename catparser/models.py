@@ -79,6 +79,21 @@ class Listing:
         return CONDITION_LABELS.get(self.condition) if self.condition is not None else None
 
 
+@dataclass
+class FeedTile:
+    """Краткая карточка из ленты — то немногое, что отдаёт сама лента.
+
+    Данных о продавце тут нет ни у одной площадки, поэтому обход всегда
+    двухступенчатый: лента даёт идентификаторы, детали тянутся отдельно.
+    """
+
+    listing_id: str
+    title: str | None = None
+    price: float | None = None
+    location_name: str | None = None
+    image_url: str | None = None
+
+
 @dataclass(frozen=True)
 class SearchLocation:
     """Географическая точка, вокруг которой OfferUp строит выдачу."""

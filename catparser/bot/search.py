@@ -12,7 +12,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import AsyncIterator
 
-from ..client import OfferUpClient
+from ..platforms import create as create_platform
 from ..models import Listing, SearchLocation
 from ..scraper import ScrapeConfig, Scraper
 from ..storage import open_cache
@@ -42,6 +42,8 @@ class SearchSettings:
     max_pages: int = 20
     subcategories: bool = False
     cache_hours: float = 6.0
+    #: Ключ площадки из реестра `platforms`.
+    platform: str = "offerup"
     max_checked: int = DEFAULT_BUDGET
     # Объявления, которые пользователю уже присылали: их пропускаем.
     exclude_ids: set[str] = field(default_factory=set)
@@ -123,11 +125,13 @@ class SearchRun:
 
         def work() -> None:
             try:
-                with OfferUpClient(delay=self.settings.delay) as client, open_cache(
+                with create_platform(
+                    self.settings.platform, delay=self.settings.delay
+                ) as platform, open_cache(
                     self.settings.database_url, self.settings.db_path
                 ) as database:
                     scraper = Scraper(
-                        client,
+                        platform,
                         database,
                         self._build_config(),
                         progress=lambda label, current, total: push(

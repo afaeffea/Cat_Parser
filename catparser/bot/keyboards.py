@@ -235,15 +235,16 @@ def searching_keyboard() -> ReplyKeyboardMarkup:
 
 # -- площадки ----------------------------------------------------------------
 
-# Сейчас работает только OfferUp, остальные добавятся позже — поэтому выбор
-# вынесен в отдельный экран, а не зашит в код.
-PLATFORMS = {"offerup": "🛒 OfferUp"}
-
-
 def platforms_keyboard() -> InlineKeyboardMarkup:
-    """Выбор площадки — первый экран поиска."""
+    """Выбор площадки — первый экран поиска.
+
+    Список берётся из реестра `platforms`: подключил новый сайт — кнопка
+    появилась сама, править клавиатуру не нужно.
+    """
+    from ..platforms import titles
+
     builder = InlineKeyboardBuilder()
-    for key, label in PLATFORMS.items():
+    for key, label in titles().items():
         builder.button(text=label, callback_data=f"plat:{key}")
     return _rows(builder, 1)
 

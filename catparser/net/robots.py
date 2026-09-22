@@ -16,7 +16,7 @@ import httpx
 
 from .useragents import browser_headers
 
-ROBOTS_URL = "https://offerup.com/robots.txt"
+ROBOTS_URL_TEMPLATE = "{origin}/robots.txt"
 
 
 class DisallowedByRobots(RuntimeError):
@@ -50,19 +50,25 @@ class RobotsPolicy:
         self._rules = rules
 
     @classmethod
-    def fetch(cls, client: httpx.Client | None = None, timeout: float = 30.0) -> "RobotsPolicy":
+    def fetch(
+        cls,
+        origin: str,
+        client: httpx.Client | None = None,
+        timeout: float = 30.0,
+    ) -> "RobotsPolicy":
         """Скачать и разобрать robots.txt. При сетевой ошибке — пустые правила.
 
         Пустые правила означают «всё разрешено»: сознательный выбор, иначе временная
         недоступность robots.txt полностью блокировала бы работу парсера.
         """
+        url = ROBOTS_URL_TEMPLATE.format(origin=origin.rstrip("/"))
         try:
             if client is not None:
-                response = client.get(ROBOTS_URL, timeout=timeout)
+                response = client.get(url, timeout=timeout)
             else:
-                # Без браузерного User-Agent OfferUp отдаёт 403 даже на robots.txt.
+                # Без браузерного User-Agent сайт может отдать 403 даже на robots.txt.
                 response = httpx.get(
-                    ROBOTS_URL, timeout=timeout, headers=browser_headers(), follow_redirects=True
+                    url, timeout=timeout, headers=browser_headers(), follow_redirects=True
                 )
             response.raise_for_status()
         except httpx.HTTPError:

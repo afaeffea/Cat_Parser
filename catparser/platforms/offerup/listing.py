@@ -10,11 +10,13 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from .client import OfferUpClient
-from .models import Listing, Seller
+from ...models import Listing, Seller
+from ...net.client import HttpClient
 from .nextdata import apollo_state, resolve_ref, root_query_entry
 
 log = logging.getLogger(__name__)
+
+BASE_URL = "https://offerup.com"
 
 
 class ListingParseError(RuntimeError):
@@ -156,18 +158,18 @@ def parse_listing(data: dict[str, Any], listing_id: str) -> Listing:
     return listing
 
 
-def fetch_listing(client: OfferUpClient, listing_id: str) -> Listing:
+def fetch_listing(client: HttpClient, listing_id: str) -> Listing:
     """Скачать и разобрать страницу объявления."""
-    data = client.get_next_data(client.listing_url(listing_id))
+    data = client.get_next_data(f"{BASE_URL}/item/detail/{listing_id}")
     return parse_listing(data, listing_id)
 
 
-def fetch_seller(client: OfferUpClient, seller_id: str) -> Seller | None:
+def fetch_seller(client: HttpClient, seller_id: str) -> Seller | None:
     """Запасной путь: взять профиль прямо со страницы продавца (/p/<id>).
 
     Нужен редко — когда страница объявления отдала товар без сущности User.
     """
-    data = client.get_next_data(client.profile_url(seller_id))
+    data = client.get_next_data(f"{BASE_URL}/p/{seller_id}")
     apollo = apollo_state(data)
     active = parse_active_listings(apollo)
     node = apollo.get(f"UserProfile:{seller_id}")

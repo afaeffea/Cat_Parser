@@ -1,4 +1,4 @@
-# Парсер объявлений OfferUp + телеграм-бот
+# Cat Parser — парсер объявлений торговых площадок + телеграм-бот
 
 Обходит объявления OfferUp по категориям и оставляет только те, чей продавец
 подходит под заданные условия: число продаж, отзывов, активных объявлений,
@@ -36,7 +36,7 @@ cp .env.example .env
 3. Запустите:
 
 ```bash
-python -m offerup_parser bot
+python -m catparser bot
 ```
 
 ## Деплой на Railway
@@ -327,13 +327,13 @@ OfferUp почту продавца не публикует — ни в лент
 
 ```bash
 # какие есть категории
-python -m offerup_parser categories
+python -m catparser categories
 
 # какие есть города
-python -m offerup_parser cities
+python -m catparser cities
 
 # электроника в Лос-Анджелесе, продавцы с 0-20 продажами
-python -m offerup_parser scrape -c electronics-and-media --zip 90012 \
+python -m catparser scrape -c electronics-and-media --zip 90012 \
     --sales 0-20 --max-pages 5 -o results.csv
 ```
 
@@ -426,7 +426,7 @@ python -m offerup_parser scrape -c electronics-and-media --zip 90012 \
 ## Как это устроено
 
 ```
-offerup_parser/
+catparser/
 ├── nextdata.py     вырезание __NEXT_DATA__ из HTML
 ├── client.py       HTTP: гео-cookie, паузы, ретраи, детект блокировок
 ├── robots.py       соблюдение robots.txt (с поддержкой шаблонов * и $)
@@ -448,11 +448,11 @@ offerup_parser/
     └── config.py     чтение .env
 ```
 
-Сайт отдаёт данные server-side в блоке `<script id="__NEXT_DATA__">`: и ленту,
-и профиль продавца, и таксономию. Браузер не нужен — обычный HTTP.
+OfferUp отдаёт данные server-side в блоке `<script id="__NEXT_DATA__">`: и ленту,
+и профиль продавца, и таксономию. Браузер не нужен — обычный HTTP, HTML не парсится.
 
-Если OfferUp поменяет структуру, чинить нужно `nextdata.py` и `listing.py` —
-весь разбор сосредоточен там.
+Если сайт поменяет структуру, чинить нужно `platforms/offerup/` — весь разбор
+сосредоточен там.
 
 ## robots.txt
 

@@ -42,6 +42,7 @@ from .keyboards import (
     searching_keyboard,
     settings_keyboard,
 )
+from ..platforms import titles
 from .search import SearchProgress, SearchRun, SearchSettings
 from .userdb import Store
 from .state import (
@@ -245,8 +246,11 @@ async def start_search(message: Message, state: FSMContext) -> None:
 async def show_mode(message: Message, fsm: FSMContext) -> None:
     """Экран после выбора площадки: мастер с нуля или готовый пресет."""
     presets = len(await store.list_presets(message.chat.id))
+    filters = await get_state(fsm)
     await media.update(
-        message, "🛒 <b>OfferUp</b>\n\nКак ищем?", mode_keyboard(presets)
+        message,
+        f"{filters.platform_title}\n\nКак ищем?",
+        mode_keyboard(presets),
     )
 
 
@@ -333,11 +337,13 @@ async def on_menu_button(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("plat:"))
 async def on_platform(callback: CallbackQuery, state: FSMContext) -> None:
-    platform = callback.data.split(":", 1)[1]
-    if platform != "offerup":
+    key = callback.data.split(":", 1)[1]
+    if key not in titles():
         await callback.answer("Эта площадка ещё не подключена", show_alert=True)
         return
-    await state.update_data(platform=platform)
+    filters = await get_state(state)
+    filters.platform = key
+    await save_state(state, filters)
     await show_mode(callback.message, state)
     await callback.answer()
 
@@ -733,6 +739,7 @@ async def on_run(callback: CallbackQuery, state: FSMContext) -> None:
         max_pages=config.max_pages if config else 20,
         cache_hours=config.cache_hours if config else 6.0,
         max_checked=config.max_checked if config else 800,
+        platform=filters.platform,
     )
 
     # Что уже присылали этому чату — пропустим, чтобы выдача не повторялась.
