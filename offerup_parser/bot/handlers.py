@@ -21,7 +21,6 @@ from aiogram.types import CallbackQuery, FSInputFile, InputMediaDocument, Messag
 from ..filters import FilterError, parse_range
 from ..locations import find_location, load_cities
 from ..models import Listing, SearchLocation
-from ..storage import Database
 from . import exports, media
 from .cards import render_card
 from .config import ALL_CITIES, BotConfig
@@ -43,9 +42,9 @@ from .keyboards import (
     repeat_keyboard,
     searching_keyboard,
     settings_keyboard,
-    timezone_keyboard,
 )
 from .search import SearchProgress, SearchRun, SearchSettings
+from .userdb import Store
 from .state import (
     MAX_LISTINGS_LIMIT,
     STEPS,
@@ -58,8 +57,10 @@ log = logging.getLogger(__name__)
 
 router = Router()
 
-# Заполняется при сборке приложения.
+# Заполняются при сборке приложения.
 config: BotConfig | None = None
+# Профили, пресеты, настройки чатов и история показов.
+store: Store | None = None
 
 # Активные поиски: chat_id -> SearchRun. Нужны, чтобы кнопка остановки работала.
 active_runs: dict[int, SearchRun] = {}
@@ -70,17 +71,6 @@ SEND_INTERVAL = 0.4
 MAX_PRESETS = 12
 MAX_PRESET_NAME = 40
 
-# Шаг «Доставка» остаётся в мастере, но реально не сужает выдачу: параметры
-# delivery_param и is_shippable_only запрещены в robots.txt, а без них лента
-# отдаёт только самовывоз. Молча делать вид, что фильтр работает, нельзя —
-# пользователь начнёт писать продавцам, которые ничего не отправляют.
-SHIPPING_NOTE = (
-    "ℹ️ Объявления с доставкой OfferUp закрывает от обхода "
-    "(robots.txt: delivery_param, is_shippable_only). Поиск пойдёт без "
-    "этого фильтра — в выдаче будут и товары с самовывозом."
-)
-
-
 class Wizard(StatesGroup):
     """Состояния мастера: выбор кнопками и ручной ввод."""
 
@@ -89,8 +79,8 @@ class Wizard(StatesGroup):
 
 
 WELCOME = (
-    "👋 Это парсер объявлений <b>OfferUp</b>.\n\n"
-    "Он проходит по выбранным категориям и оставляет только те объявления, "
+    "👋 Добро пожаловать в Cat Parse\n\n"
+    "Он проходит по выбранным категориям и оставляет только те объявления,"
     "чей продавец подходит под ваши условия: число продаж, отзывов, "
     "активных объявлений и дата регистрации.\n\n"
     "Нажмите «🔍 Новый поиск» внизу — мастер проведёт по шагам."
@@ -162,26 +152,26 @@ def scope_page(scope: str) -> int:
 # -- настройки чата (перекрывают .env) ---------------------------------------
 
 
-def chat_tz(chat_id: int) -> float:
-    with Database(db_path()) as database:
-        saved = database.get_chat_settings(chat_id).get("tz_offset")
-    if saved is not None:
-        return float(saved)
-    return config.tz_offset_hours if config else 0.0
+# Часовой пояс общий для всех: московское время. Меняется только через
+# BOT_TZ_OFFSET в окружении, из интерфейса не настраивается.
+MOSCOW_OFFSET = 3.0
 
 
-def chat_repeat_raw(chat_id: int) -> str:
+def bot_tz() -> float:
+    return config.tz_offset_hours if config else MOSCOW_OFFSET
+
+
+async def chat_repeat_raw(chat_id: int) -> str:
     """Сырое значение настройки повторов: «0», «24», «never»."""
-    with Database(db_path()) as database:
-        saved = database.get_chat_settings(chat_id).get("repeat_hours")
+    saved = (await store.get_chat_settings(chat_id)).get("repeat_hours")
     if saved is not None:
         return str(saved)
     hours = config.repeat_after_hours if config else 24.0
     return "never" if hours is None else f"{hours:g}"
 
 
-def chat_repeat_hours(chat_id: int) -> float | None:
-    raw = chat_repeat_raw(chat_id)
+async def chat_repeat_hours(chat_id: int) -> float | None:
+    raw = await chat_repeat_raw(chat_id)
     return None if raw == "never" else float(raw)
 
 
@@ -202,7 +192,7 @@ async def show_step(message: Message, fsm: FSMContext, step: str, new: bool = Fa
     await fsm.update_data(step=step)
     await fsm.set_state(Wizard.choosing)
 
-    markup = keyboard_for(step, state, scope, scope_page(scope))
+    markup = keyboard_for(step, state, scope, scope_page(scope), with_presets=True)
     # Над вопросом показываем уже сделанный выбор — видно, что нажал до этого.
     done = state.progress(step, scope_title(scope))
     text = f"{done}\n\n{STEP_PROMPTS[step]}" if done else STEP_PROMPTS[step]
@@ -229,8 +219,6 @@ async def show_summary(message: Message, fsm: FSMContext) -> None:
     scope = await current_scope(fsm)
     await fsm.update_data(step="summary")
     text = state.render(scope_title(scope))
-    if state.shipping_only:
-        text += f"\n\n{SHIPPING_NOTE}"
     await media.update(message, text, confirm_keyboard())
 
 
@@ -251,8 +239,7 @@ async def start_search(message: Message, state: FSMContext) -> None:
 
 async def show_mode(message: Message, fsm: FSMContext) -> None:
     """Экран после выбора площадки: мастер с нуля или готовый пресет."""
-    with Database(db_path()) as database:
-        presets = len(database.list_presets(message.chat.id))
+    presets = len(await store.list_presets(message.chat.id))
     await media.update(
         message, "🛒 <b>OfferUp</b>\n\nКак ищем?", mode_keyboard(presets)
     )
@@ -261,18 +248,15 @@ async def show_mode(message: Message, fsm: FSMContext) -> None:
 async def show_profile(message: Message) -> None:
     """Баланс, бонусы и подписка. Значения нулевые, пока нет оплат."""
     user_id = message.from_user.id if message.from_user else message.chat.id
-    with Database(db_path()) as database:
-        user = database.get_user(user_id)
+    user = await store.get_user(user_id)
     await media.send(message, profile_screen.render(user), image="profile")
 
 
 async def show_settings(message: Message, fsm: FSMContext, new: bool = False) -> None:
     chat_id = message.chat.id
     scope = await current_scope(fsm)
-    with Database(db_path()) as database:
-        presets = len(database.list_presets(chat_id))
     markup = settings_keyboard(
-        scope_title(scope), chat_tz(chat_id), repeat_label(chat_repeat_raw(chat_id)), presets
+        scope_title(scope), repeat_label(await chat_repeat_raw(chat_id))
     )
     text = "⚙️ Настройки"
     if new:
@@ -363,7 +347,6 @@ async def on_mode(callback: CallbackQuery, state: FSMContext) -> None:
     elif mode == "new":
         await show_step(callback.message, state, "city")
     else:
-        await state.update_data(presets_from="search")
         await show_presets(callback.message, state)
     await callback.answer()
 
@@ -477,10 +460,7 @@ async def on_shipping(callback: CallbackQuery, state: FSMContext) -> None:
     filters.shipping_only = callback.data.endswith("yes")
     await save_state(state, filters)
     await advance(callback.message, state, "shipping")
-    if filters.shipping_only:
-        await callback.answer(SHIPPING_NOTE, show_alert=True)
-    else:
-        await callback.answer()
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("reg:"))
@@ -601,16 +581,15 @@ async def save_preset(message: Message, state: FSMContext, name: str) -> None:
     chat_id = message.chat.id
     filters = await get_state(state)
     scope = await current_scope(state)
-    with Database(db_path()) as database:
-        existing = database.list_presets(chat_id)
-        if len(existing) >= MAX_PRESETS and all(p["name"] != clean for p in existing):
-            await media.send(
-                message,
-                f"⚠️ Уже сохранено {MAX_PRESETS} пресетов — предел. "
-                "Удалите лишние в «⚙️ Настройки → 📂 Пресеты».",
-            )
-            return
-        database.save_preset(chat_id, clean, filters.to_dict(), scope)
+    existing = await store.list_presets(chat_id)
+    if len(existing) >= MAX_PRESETS and all(p["name"] != clean for p in existing):
+        await media.send(
+            message,
+            f"⚠️ Уже сохранено {MAX_PRESETS} пресетов — предел. "
+            "Удалите лишние в «📂 Загрузить пресет» при запуске поиска.",
+        )
+        return
+    await store.save_preset(chat_id, clean, filters.to_dict(), scope)
 
     await state.set_state(Wizard.choosing)
     await state.update_data(typing=None)
@@ -650,20 +629,19 @@ async def on_skip_preset(callback: CallbackQuery, state: FSMContext) -> None:
 async def on_preset(callback: CallbackQuery, state: FSMContext) -> None:
     _, action, raw = callback.data.split(":", 2)
     chat_id = callback.message.chat.id
-    with Database(db_path()) as database:
-        presets = database.list_presets(chat_id)
-        index = int(raw)
-        if index >= len(presets):
-            await callback.answer("Пресет уже удалён", show_alert=True)
-            await show_presets(callback.message, state)
-            return
-        preset = presets[index]
+    presets = await store.list_presets(chat_id)
+    index = int(raw)
+    if index >= len(presets):
+        await callback.answer("Пресет уже удалён", show_alert=True)
+        await show_presets(callback.message, state)
+        return
+    preset = presets[index]
 
-        if action == "del":
-            database.delete_preset(chat_id, preset["name"])
-            await callback.answer(f"Удалён: {preset['name']}")
-            await show_presets(callback.message, state)
-            return
+    if action == "del":
+        await store.delete_preset(chat_id, preset["name"])
+        await callback.answer(f"Удалён: {preset['name']}")
+        await show_presets(callback.message, state)
+        return
 
     # Загрузка: подставляем фильтры и область, сразу показываем сводку.
     await state.update_data(filters=preset["filters"], zip=preset["scope"])
@@ -673,8 +651,7 @@ async def on_preset(callback: CallbackQuery, state: FSMContext) -> None:
 
 
 async def show_presets(message: Message, fsm: FSMContext) -> None:
-    with Database(db_path()) as database:
-        presets = database.list_presets(message.chat.id)
+    presets = await store.list_presets(message.chat.id)
     if not presets:
         text = (
             "📂 Пресетов пока нет.\n\n"
@@ -689,9 +666,7 @@ async def show_presets(message: Message, fsm: FSMContext) -> None:
                 f"{scope_title(preset['scope'])}"
             )
         text = "\n".join(lines)
-    data = await fsm.get_data()
-    back = "mode:back" if data.get("presets_from") == "search" else "set:open"
-    await media.update(message, text, presets_keyboard(presets, back))
+    await media.update(message, text, presets_keyboard(presets, "mode:back"))
 
 
 # -- настройки ---------------------------------------------------------------
@@ -714,44 +689,24 @@ async def on_settings(callback: CallbackQuery, state: FSMContext) -> None:
             f"🌎 Где искать?\n\nСейчас выбрано: {scope_title(scope)}",
             keyboard_for("city", await get_state(state), scope, scope_page(scope)),
         )
-    elif action == "tz":
-        await media.update(
-            callback.message,
-            "🕒 Часовой пояс для дат в карточках:",
-            timezone_keyboard(chat_tz(chat_id)),
-        )
     elif action == "repeat":
         await media.update(
             callback.message,
             "🔁 Через сколько уже показанное объявление можно прислать снова:",
             repeat_keyboard(chat_repeat_raw(chat_id)),
         )
-    elif action == "presets":
-        await state.update_data(presets_from="settings")
-        await show_presets(callback.message, state)
     elif action == "forget":
-        with Database(db_path()) as database:
-            removed = database.forget_shown(chat_id)
+        removed = await store.forget_shown(chat_id)
         await callback.answer(f"Забыто объявлений: {removed}", show_alert=True)
         await show_settings(callback.message, state)
         return
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("tz:"))
-async def on_timezone(callback: CallbackQuery, state: FSMContext) -> None:
-    offset = float(callback.data.split(":", 1)[1])
-    with Database(db_path()) as database:
-        database.set_chat_setting(callback.message.chat.id, "tz_offset", offset)
-    await show_settings(callback.message, state)
-    await callback.answer()
-
-
 @router.callback_query(F.data.startswith("rep:"))
 async def on_repeat(callback: CallbackQuery, state: FSMContext) -> None:
     value = callback.data.split(":", 1)[1]
-    with Database(db_path()) as database:
-        database.set_chat_setting(callback.message.chat.id, "repeat_hours", value)
+    await store.set_chat_setting(callback.message.chat.id, "repeat_hours", value)
     await show_settings(callback.message, state)
     await callback.answer()
 
@@ -798,12 +753,11 @@ async def on_run(callback: CallbackQuery, state: FSMContext) -> None:
     )
 
     # Что уже присылали этому чату — пропустим, чтобы выдача не повторялась.
-    repeat_after = chat_repeat_hours(chat_id)
-    database = Database(settings.db_path)
+    repeat_after = await chat_repeat_hours(chat_id)
     if repeat_after != 0:
-        settings.exclude_ids = database.shown_recently(chat_id, repeat_after)
+        settings.exclude_ids = await store.shown_recently(chat_id, repeat_after)
 
-    tz = chat_tz(chat_id)
+    tz = bot_tz()
     # Пока идёт обход — только значок лупы, без картинки и счётчиков.
     # Внизу на это время остаётся единственная кнопка остановки.
     status = await media.send_search_mark(callback.message, searching_keyboard())
@@ -818,16 +772,15 @@ async def on_run(callback: CallbackQuery, state: FSMContext) -> None:
             if isinstance(item, SearchProgress):
                 continue  # прогресс наружу не показываем — только значок поиска
             found += 1
-            views = database.bump_views(item.listing_id)
+            views = await store.bump_views(item.listing_id)
             collected.append((item, views))
             await send_listing(callback.message, item, views, tz)
-            database.mark_shown(chat_id, item.listing_id)
+            await store.mark_shown(chat_id, item.listing_id)
             await asyncio.sleep(SEND_INTERVAL)
     except Exception as exc:  # noqa: BLE001 — показываем причину пользователю
         log.exception("ошибка поиска")
         await media.send(callback.message, f"⚠️ Поиск прервался: {exc}")
     finally:
-        database.close()
         active_runs.pop(chat_id, None)
 
     head = "⏹ Остановлено" if run.cancelled else "✅ Готово"
@@ -939,10 +892,11 @@ async def _with_retry(send, *args, attempts: int = 3, **kwargs):
     return None
 
 
-def setup(bot_config: BotConfig) -> Router:
-    """Передать конфиг обработчикам и вернуть роутер."""
-    global config
+def setup(bot_config: BotConfig, user_store: Store) -> Router:
+    """Передать конфиг и хранилище обработчикам, вернуть роутер."""
+    global config, store
     config = bot_config
+    store = user_store
     return router
 
 

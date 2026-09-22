@@ -151,35 +151,14 @@ def preset_name_keyboard() -> InlineKeyboardMarkup:
 # -- настройки ---------------------------------------------------------------
 
 
-def settings_keyboard(scope_title: str, tz: float, repeat: str, presets: int):
+def settings_keyboard(scope_title: str, repeat: str):
     """Экран настроек: текущие значения прямо на кнопках."""
     builder = InlineKeyboardBuilder()
     builder.button(text=f"🌎 Область: {scope_title}", callback_data="set:scope")
-    builder.button(text=f"🕒 Часовой пояс: {_tz_label(tz)}", callback_data="set:tz")
     builder.button(text=f"🔁 Повторы: {repeat}", callback_data="set:repeat")
-    builder.button(text=f"📂 Пресеты ({presets})", callback_data="set:presets")
     builder.button(text="🧹 Сбросить показанные", callback_data="set:forget")
     builder.button(text="◀️ Закрыть", callback_data="set:close")
-    return _rows(builder, 1, 1, 1, 1, 1, 1)
-
-
-def _tz_label(offset: float) -> str:
-    sign = "+" if offset >= 0 else "−"
-    value = abs(offset)
-    text = f"{value:g}"
-    return f"UTC{sign}{text}"
-
-
-TZ_CHOICES = (-8.0, -7.0, -5.0, -4.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0)
-
-
-def timezone_keyboard(current: float) -> InlineKeyboardMarkup:
-    builder = InlineKeyboardBuilder()
-    for offset in TZ_CHOICES:
-        mark = "✅ " if offset == current else ""
-        builder.button(text=f"{mark}{_tz_label(offset)}", callback_data=f"tz:{offset:g}")
-    builder.button(text="◀️ Назад", callback_data="set:open")
-    return _rows(builder, 3, 3, 2, 2, 1)
+    return _rows(builder, 1, 1, 1, 1)
 
 
 # Подпись -> значение для настройки повторов.
@@ -286,8 +265,14 @@ def mode_keyboard(presets: int) -> InlineKeyboardMarkup:
 CITIES_PER_PAGE = 20
 
 
-def cities_keyboard(cities: list, current: str, page: int = 0) -> InlineKeyboardMarkup:
-    """Выбор города поиска: «вся страна» плюс постраничный список."""
+def cities_keyboard(
+    cities: list, current: str, page: int = 0, with_presets: bool = False
+) -> InlineKeyboardMarkup:
+    """Выбор города поиска: «вся страна» плюс постраничный список.
+
+    `with_presets` — показать вход в пресеты. Нужен в мастере и не нужен,
+    когда тот же экран открыт из настроек ради смены области.
+    """
     builder = InlineKeyboardBuilder()
     total_pages = max(1, (len(cities) + CITIES_PER_PAGE - 1) // CITIES_PER_PAGE)
     page = max(0, min(page, total_pages - 1))
@@ -315,9 +300,13 @@ def cities_keyboard(cities: list, current: str, page: int = 0) -> InlineKeyboard
     # Выбор города сам по себе шаг не завершает — как и на экране категорий,
     # переход дальше только по явному подтверждению.
     builder.button(text="✅ Подтвердить выбор", callback_data="city:done")
+    extra: list[int] = []
+    if with_presets:
+        builder.button(text="📂 Загрузить пресет", callback_data="mode:preset")
+        extra = [1]
     builder.button(text=BACK, callback_data="nav:back")
 
-    builder.adjust(1, *([2] * ((len(chunk) + 1) // 2)), *nav, 1, 1)
+    builder.adjust(1, *([2] * ((len(chunk) + 1) // 2)), *nav, 1, *extra, 1)
     return builder.as_markup()
 
 
@@ -348,12 +337,16 @@ CUSTOM_PROMPTS = {
 
 
 def keyboard_for(
-    step: str, state: FilterState, scope: str = "", page: int = 0
+    step: str,
+    state: FilterState,
+    scope: str = "",
+    page: int = 0,
+    with_presets: bool = False,
 ) -> InlineKeyboardMarkup:
     if step == "city":
         from ..locations import load_cities
 
-        return cities_keyboard(load_cities(), scope, page)
+        return cities_keyboard(load_cities(), scope, page, with_presets)
     if step == "categories":
         return categories_keyboard(state)
     if step == "sales":

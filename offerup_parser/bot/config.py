@@ -55,6 +55,9 @@ class BotConfig:
     token: str
     # ZIP города по умолчанию либо ALL_CITIES — обход всей страны.
     default_zip: str = ALL_CITIES
+    # Пользовательские данные (профили, пресеты, подписки). Пусто — SQLite.
+    database_url: str | None = None
+    # Локальный кэш обхода: объявления, продавцы, пройденные страницы.
     db_path: str = "offerup.db"
     # Пауза между стартами запросов: она же потолок скорости (~1/delay в секунду).
     delay: float = 0.25
@@ -65,8 +68,8 @@ class BotConfig:
     # Через сколько часов уже показанное объявление можно прислать снова.
     # None — не повторять никогда, 0 — повторять без ограничений.
     repeat_after_hours: float | None = 24.0
-    # Сдвиг часового пояса для времени в карточках (0 = UTC).
-    tz_offset_hours: float = 0.0
+    # Сдвиг часового пояса для времени в карточках. По умолчанию московское.
+    tz_offset_hours: float = 3.0
     # Кому разрешён доступ; пустое множество — доступ всем.
     allowed_users: frozenset[int] = frozenset()
 
@@ -93,6 +96,7 @@ class BotConfig:
         return cls(
             token=token,
             default_zip=(env.get("BOT_DEFAULT_ZIP") or ALL_CITIES).strip(),
+            database_url=(env.get("DATABASE_URL") or "").strip() or None,
             db_path=(env.get("BOT_DB") or "offerup.db").strip(),
             delay=float(env.get("BOT_DELAY") or 0.25),
             workers=int(env.get("BOT_WORKERS") or 4),
@@ -100,7 +104,7 @@ class BotConfig:
             cache_hours=float(env.get("BOT_CACHE_HOURS") or 6.0),
             max_checked=int(env.get("BOT_MAX_CHECKED") or 800),
             repeat_after_hours=_parse_repeat(env.get("BOT_REPEAT_AFTER")),
-            tz_offset_hours=float(env.get("BOT_TZ_OFFSET") or 0.0),
+            tz_offset_hours=float(env.get("BOT_TZ_OFFSET") or 3.0),
             allowed_users=allowed,
         )
 

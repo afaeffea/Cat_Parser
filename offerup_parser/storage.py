@@ -60,7 +60,6 @@ CREATE TABLE IF NOT EXISTS listings (
     seller_id        TEXT,
     source_city      TEXT,
     scraped_at       TEXT,
-    views            INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (seller_id) REFERENCES sellers (seller_id)
 );
 
@@ -97,6 +96,12 @@ CREATE TABLE IF NOT EXISTS users (
     created_at         TEXT    NOT NULL
 );
 
+-- Сколько раз объявление уже уходило пользователям.
+CREATE TABLE IF NOT EXISTS listing_views (
+    listing_id TEXT PRIMARY KEY,
+    views      INTEGER NOT NULL DEFAULT 0
+);
+
 -- Настройки конкретного чата, перекрывающие значения из .env.
 CREATE TABLE IF NOT EXISTS chat_settings (
     chat_id    INTEGER PRIMARY KEY,
@@ -128,9 +133,6 @@ MIGRATIONS = {
         "active_listings": "INTEGER NOT NULL DEFAULT 0",
         "active_listings_exact": "INTEGER NOT NULL DEFAULT 1",
         "avatar_url": "TEXT",
-    },
-    "listings": {
-        "views": "INTEGER NOT NULL DEFAULT 0",
     },
 }
 
@@ -356,12 +358,12 @@ class Database:
         """Отметить показ объявления и вернуть, сколько раз его показывали ДО этого."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT views FROM listings WHERE listing_id = ?", (listing_id,)
+                "SELECT views FROM listing_views WHERE listing_id = ?", (listing_id,)
             ).fetchone()
             previous = int(row["views"] or 0) if row else 0
             self._conn.execute(
-                "UPDATE listings SET views = ? WHERE listing_id = ?",
-                (previous + 1, listing_id),
+                "INSERT OR REPLACE INTO listing_views (listing_id, views) VALUES (?, ?)",
+                (listing_id, previous + 1),
             )
             self._conn.commit()
         return previous
@@ -500,15 +502,12 @@ class Database:
         """Переопределения для чата. Пустой словарь — значит берём из .env."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT tz_offset, repeat_hours FROM chat_settings WHERE chat_id = ?",
-                (chat_id,),
+                "SELECT repeat_hours FROM chat_settings WHERE chat_id = ?", (chat_id,)
             ).fetchone()
-        if row is None:
-            return {}
-        return {"tz_offset": row["tz_offset"], "repeat_hours": row["repeat_hours"]}
+        return {"repeat_hours": row["repeat_hours"]} if row else {}
 
     def set_chat_setting(self, chat_id: int, key: str, value: Any) -> None:
-        if key not in ("tz_offset", "repeat_hours"):
+        if key != "repeat_hours":
             raise ValueError(f"неизвестная настройка: {key}")
         with self._lock:
             self._conn.execute(

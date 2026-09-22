@@ -19,6 +19,7 @@ from aiogram.types import BotCommand
 
 from .config import BotConfig, ConfigError
 from .handlers import setup
+from .userdb import Store, create_store
 
 log = logging.getLogger(__name__)
 
@@ -31,9 +32,9 @@ COMMANDS = [
 ]
 
 
-def build_dispatcher(config: BotConfig) -> Dispatcher:
+def build_dispatcher(config: BotConfig, store: Store) -> Dispatcher:
     dispatcher = Dispatcher(storage=MemoryStorage())
-    dispatcher.include_router(setup(config))
+    dispatcher.include_router(setup(config, store))
     return dispatcher
 
 
@@ -44,24 +45,27 @@ def warn_if_ephemeral(config: BotConfig) -> None:
     каждом деплое пропадут пресеты, подписки и история показов. Лечится
     подключением тома и путём к нему в BOT_DB.
     """
+    if config.database_url:
+        return  # пользовательские данные в PostgreSQL, терять нечего
     path = Path(config.db_path).resolve()
     project = Path(__file__).resolve().parent.parent.parent
     if project in path.parents or path.parent == project:
         log.warning(
-            "база лежит внутри проекта (%s). На хостинге с одноразовым диском "
-            "её сотрёт при следующем деплое вместе с пресетами и подписками. "
-            "Подключите том и укажите путь к нему в BOT_DB, например /data/offerup.db",
+            "профили, пресеты и подписки лежат в SQLite внутри проекта (%s). "
+            "На хостинге с одноразовым диском их сотрёт при следующем деплое. "
+            "Задайте DATABASE_URL (PostgreSQL) или хотя бы BOT_DB на подключённом томе.",
             path,
         )
 
 
 async def run(config: BotConfig) -> None:
     warn_if_ephemeral(config)
+    store = await create_store(config.database_url, config.db_path)
     bot = Bot(
         token=config.token,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
-    dispatcher = build_dispatcher(config)
+    dispatcher = build_dispatcher(config, store)
     try:
         me = await bot.get_me()
         log.info("бот запущен: @%s", me.username)
@@ -71,6 +75,7 @@ async def run(config: BotConfig) -> None:
         await dispatcher.start_polling(bot)
     finally:
         await bot.session.close()
+        await store.close()
 
 
 def main() -> int:

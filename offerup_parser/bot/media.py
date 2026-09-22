@@ -1,7 +1,11 @@
-"""Фирменная картинка бота: отправка и редактирование сообщений с ней.
+"""Фирменная заставка бота: отправка и редактирование сообщений с ней.
 
-Каждое сообщение бота — фото с подписью. Файл заливается в Telegram один раз,
-дальше переиспользуется его `file_id`: так и быстрее, и не тратится трафик.
+Каждое служебное сообщение — картинка с подписью. По умолчанию это `cat.gif`:
+Telegram принимает GIF как анимацию (`sendAnimation`), поэтому способ отправки
+зависит от расширения файла. Если рядом лежит только `.png`, шлём как фото.
+
+Файл заливается один раз, дальше переиспользуется его `file_id` — так быстрее
+и не тратится трафик на каждый шаг мастера.
 """
 
 from __future__ import annotations
@@ -23,36 +27,49 @@ Markup = InlineKeyboardMarkup | ReplyKeyboardMarkup
 log = logging.getLogger(__name__)
 
 ASSETS = Path(__file__).resolve().parent.parent.parent / "assets"
-CAT_IMAGE = ASSETS / "cat.png"
+
+# Расширения в порядке предпочтения: анимация выигрышнее статичной картинки.
+EXTENSIONS = (".gif", ".png", ".jpg")
+DEFAULT_IMAGE = "cat"
 
 # Предел подписи к фото у Telegram (в символах видимого текста).
 CAPTION_LIMIT = 1024
 
-# Имя картинки -> file_id, выданный Telegram после первой заливки.
+# Имя заставки -> file_id, выданный Telegram после первой заливки.
 _file_ids: dict[str, str] = {}
+# Имя заставки -> отправлять ли её анимацией.
+_animated: dict[str, bool] = {}
 
 
 def _path(name: str) -> Path:
-    """Файл картинки. Если именованной нет — берём основную."""
-    candidate = ASSETS / f"{name}.png"
-    return candidate if candidate.exists() else CAT_IMAGE
+    """Файл заставки: сперва именованный, иначе основной, анимация в приоритете."""
+    for base in (name, DEFAULT_IMAGE):
+        for suffix in EXTENSIONS:
+            candidate = ASSETS / f"{base}{suffix}"
+            if candidate.exists():
+                return candidate
+    raise FileNotFoundError(f"нет заставки бота в {ASSETS}")
 
 
-def _photo(name: str) -> str | FSInputFile:
-    """То, что передаём в `photo`: сохранённый file_id либо сам файл."""
+def _media(name: str) -> tuple[str | FSInputFile, bool]:
+    """Что отправлять и анимация ли это: сохранённый file_id либо сам файл."""
     cached = _file_ids.get(name)
     if cached:
-        return cached
+        return cached, _animated.get(name, False)
     path = _path(name)
-    if not path.exists():
-        raise FileNotFoundError(f"нет картинки бота: {path}")
-    return FSInputFile(path)
+    return FSInputFile(path), path.suffix.lower() == ".gif"
 
 
-def _remember(name: str, sent: Message) -> Message:
-    if name not in _file_ids and sent.photo:
-        _file_ids[name] = sent.photo[-1].file_id
-        log.debug("картинка %s закэширована", name)
+def _remember(name: str, sent: Message, animated: bool) -> Message:
+    if name in _file_ids:
+        return sent
+    file_id = sent.animation.file_id if sent.animation else None
+    if file_id is None and sent.photo:
+        file_id = sent.photo[-1].file_id
+    if file_id:
+        _file_ids[name] = file_id
+        _animated[name] = animated
+        log.debug("заставка %s закэширована", name)
     return sent
 
 
@@ -67,11 +84,14 @@ async def send(
     reply_markup: Markup | None = None,
     image: str = "cat",
 ) -> Message:
-    """Отправить новое сообщение с картинкой и подписью."""
-    sent = await message.answer_photo(
-        photo=_photo(image), caption=clip(caption), reply_markup=reply_markup
+    """Отправить новое сообщение с заставкой и подписью."""
+    payload, animated = _media(image)
+    send_method = message.answer_animation if animated else message.answer_photo
+    key = "animation" if animated else "photo"
+    sent = await send_method(
+        **{key: payload}, caption=clip(caption), reply_markup=reply_markup
     )
-    return _remember(image, sent)
+    return _remember(image, sent, animated)
 
 
 async def update(
@@ -87,7 +107,7 @@ async def update(
     Для шагов мастера это нужно (иначе шаг потеряется), а для строки прогресса
     нет: она обновляется часто, и дубли засорили бы чат.
     """
-    if message.photo:
+    if message.photo or message.animation:
         try:
             await message.edit_caption(caption=clip(caption), reply_markup=reply_markup)
             return message
