@@ -280,10 +280,16 @@ class FilterState:
         return titles().get(self.platform, self.platform.upper())
 
     def progress(self, step: str, scope_title: str = "") -> str:
-        """Что уже выбрано к моменту шага `step` — показывается над вопросом."""
+        """Что уже выбрано к моменту шага `step` — показывается над вопросом.
+
+        Шага может не оказаться в списке: у площадки свой набор, а в FSM
+        мог остаться шаг от прошлой версии бота или от другой площадки.
+        Падать из-за этого нельзя — просто показываем всё, что уже выбрано.
+        """
         lines = ["🌐 Площадка:", f"┗ {self.platform_title}"]
         order = self.steps
-        for done in order[: order.index(step)]:
+        cut = order.index(step) if step in order else len(order)
+        for done in order[:cut]:
             lines.extend(self.line_for(done, scope_title))
         return "\n".join(lines)
 

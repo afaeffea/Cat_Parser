@@ -375,7 +375,9 @@ async def on_mode(callback: CallbackQuery, state: FSMContext) -> None:
             callback.message, "🧭 Выберите площадку:", platforms_keyboard()
         )
     elif mode == "new":
-        await show_step(callback.message, state, "city")
+        # Первый шаг зависит от площадки: у OfferUp это город, у Equirodi —
+        # страна. Жёстко подставлять имя шага нельзя.
+        await show_step(callback.message, state, (await get_state(state)).steps[0])
     else:
         await show_presets(callback.message, state)
     await callback.answer()
@@ -758,7 +760,8 @@ async def on_repeat(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "go:edit")
 async def on_edit(callback: CallbackQuery, state: FSMContext) -> None:
-    await show_step(callback.message, state, "city")
+    """«Изменить фильтры» — вернуться к первому шагу этой площадки."""
+    await show_step(callback.message, state, (await get_state(state)).steps[0])
     await callback.answer()
 
 
