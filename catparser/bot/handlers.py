@@ -282,7 +282,9 @@ async def show_settings(message: Message, fsm: FSMContext, new: bool = False) ->
     scope = await current_scope(fsm)
     filters = await get_state(fsm)
     markup = settings_keyboard(
-        scope_title(scope, filters.platform), repeat_label(await chat_repeat_raw(chat_id))
+        scope_title(scope, filters.platform),
+        repeat_label(await chat_repeat_raw(chat_id)),
+        with_scope=len(platform_locations(filters.platform)) > 1,
     )
     text = "⚙️ Настройки"
     if new:

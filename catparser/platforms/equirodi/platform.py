@@ -86,7 +86,9 @@ class Equirodi(Platform):
     # хуже отсутствующего.
     supported_filters: ClassVar[frozenset[str]] = frozenset(
         {
-            "city", "country", "categories", "listings", "seller_type",
+            # Шага «city» здесь нет: точка поиска одна, и экран с единственной
+            # кнопкой только мешал бы. Географию спрашивает шаг «country».
+            "country", "categories", "listings", "seller_type",
             "published", "limit", "preset",
         }
     )

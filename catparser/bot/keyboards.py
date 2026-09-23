@@ -75,8 +75,10 @@ def country_keyboard(state: FilterState) -> InlineKeyboardMarkup:
     for value, label in COUNTRY_LABELS.items():
         mark = "✅ " if state.country == value else ""
         builder.button(text=f"{mark}{label}", callback_data=f"cnt:{value}")
+    # Это же экран «где искать», поэтому вариант без фильтра называется
+    # по смыслу, а не «Без фильтра»: выбор всё-таки географический.
     mark = "" if state.country else "✅ "
-    builder.button(text=f"{mark}{NO_FILTER}", callback_data="cnt:none")
+    builder.button(text=f"{mark}🌍 Все страны сайта", callback_data="cnt:none")
     return _with_back(builder, 2, 2, 1, 1)
 
 
@@ -177,14 +179,21 @@ def preset_name_keyboard() -> InlineKeyboardMarkup:
 # -- настройки ---------------------------------------------------------------
 
 
-def settings_keyboard(scope_title: str, repeat: str):
-    """Экран настроек: текущие значения прямо на кнопках."""
+def settings_keyboard(scope_title: str, repeat: str, with_scope: bool = True):
+    """Экран настроек: текущие значения прямо на кнопках.
+
+    `with_scope` — показывать ли выбор области. У площадки с единственной
+    точкой поиска выбирать не из чего, и кнопка вела бы на пустой экран.
+    """
     builder = InlineKeyboardBuilder()
-    builder.button(text=f"🌎 Область: {scope_title}", callback_data="set:scope")
+    sizes = []
+    if with_scope:
+        builder.button(text=f"🌎 Область: {scope_title}", callback_data="set:scope")
+        sizes.append(1)
     builder.button(text=f"🔁 Повторы: {repeat}", callback_data="set:repeat")
     builder.button(text="🧹 Сбросить показанные", callback_data="set:forget")
     builder.button(text="◀️ Закрыть", callback_data="set:close")
-    return _rows(builder, 1, 1, 1, 1)
+    return _rows(builder, *sizes, 1, 1, 1)
 
 
 # Подпись -> значение для настройки повторов.
@@ -344,7 +353,7 @@ def cities_keyboard(cities: list, current: str, page: int = 0) -> InlineKeyboard
 
 STEP_PROMPTS = {
     "city": "🌎 Где искать? Вся страна или конкретный город:",
-    "country": "🌍 В какой стране искать?",
+    "country": "🌍 Где искать? Выберите страну:",
     "categories": "🛍️ Выберите категории:",
     "sales": "👥 Выберите диапазон продаж продавца:",
     "shipping": "📦 Выберите доставку:",

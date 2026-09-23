@@ -208,7 +208,7 @@ class FilterState:
                 "🌍 Страна:",
                 f"┗ {COUNTRY_LABELS.get(self.country, self.country)}"
                 if self.country
-                else "┗ 🔴Без фильтра",
+                else "┗ 🌍 Все страны сайта",
             ]
 
         if step == "categories":
