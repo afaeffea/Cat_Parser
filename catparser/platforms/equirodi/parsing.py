@@ -209,14 +209,28 @@ def parse_listing(html: str, url: str) -> Listing:
     """Страница объявления -> `Listing` вместе с продавцом."""
     tree = HTMLParser(html)
 
-    info = tree.css_first("p.ad_info_line")
-    match = AD_INFO_RE.search(_text(info)) if info is not None else None
-    if match is None:
-        raise ListingParseError(f"не нашёл строку с номером и датой: {url}")
-    listing_id, day, month, year = match.groups()
+    # Строка «Annonce <номер> déposée le <дата>» есть не везде: у жеребцов,
+    # постоя и размещения блок `ad_info_line` пустой, дату сайт там не
+    # показывает вовсе. Номер в таком случае берём из адреса, а дату
+    # оставляем пустой — фильтр по дате сам отсеет такое объявление.
+    match = None
+    for node in tree.css("p.ad_info_line"):
+        match = AD_INFO_RE.search(_text(node))
+        if match is not None:
+            break
+
+    if match is not None:
+        listing_id, day, month, year = match.groups()
+        post_date = parse_french_date(day, month, year)
+    else:
+        listing_id = listing_id_from_url(url)
+        post_date = None
+    if not listing_id:
+        raise ListingParseError(f"не нашёл номер объявления: {url}")
 
     title_node = tree.css_first("h1")
-    price_node = tree.css_first("p.price_top")
+    # Цена бывает и в <p>, и в <div> — в разделах-магазинах разметка другая.
+    price_node = tree.css_first(".price_top")
     price_text = _text(price_node)
     # В `<span>` лежит пометка «Prix ferme» / «Prix à débattre» — не часть цены.
     span = price_node.css_first("span") if price_node is not None else None
@@ -232,7 +246,7 @@ def parse_listing(html: str, url: str) -> Listing:
         title=_text(title_node) or None,
         price=parse_price(price_text),
         category_id=category_from_url(url),
-        post_date=parse_french_date(day, month, year),
+        post_date=post_date,
         location_name=seller.location if seller else None,
         state=department,
         photo_url=photo_url,
