@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS sellers (
     response_time   TEXT,
     location        TEXT,
     avatar_url      TEXT,
-    fetched_at      TEXT
+    fetched_at      TEXT,
+    platform        TEXT NOT NULL DEFAULT 'offerup'
 );
 
 CREATE TABLE IF NOT EXISTS listings (
@@ -59,6 +60,10 @@ CREATE TABLE IF NOT EXISTS listings (
     photo_count      INTEGER NOT NULL DEFAULT 0,
     seller_id        TEXT,
     source_city      TEXT,
+    -- Кэш общий на все площадки, поэтому объявление помнит, откуда оно:
+    -- по этому полю собирается ссылка и разводятся одинаковые номера.
+    platform         TEXT NOT NULL DEFAULT 'offerup',
+    source_url       TEXT,
     scraped_at       TEXT,
     FOREIGN KEY (seller_id) REFERENCES sellers (seller_id)
 );
@@ -124,7 +129,7 @@ SELLER_COLUMNS = (
     "seller_id", "name", "items_sold", "items_purchased", "rating_avg", "reviews_count",
     "joined", "is_business", "is_premium", "is_verified", "active_listings",
     "active_listings_exact", "last_active", "response_time", "location", "avatar_url",
-    "fetched_at",
+    "fetched_at", "platform",
 )
 
 # Колонки, добавленные после первого релиза: досоздаются в уже существующих базах.
@@ -133,6 +138,11 @@ MIGRATIONS = {
         "active_listings": "INTEGER NOT NULL DEFAULT 0",
         "active_listings_exact": "INTEGER NOT NULL DEFAULT 1",
         "avatar_url": "TEXT",
+        "platform": "TEXT NOT NULL DEFAULT 'offerup'",
+    },
+    "listings": {
+        "platform": "TEXT NOT NULL DEFAULT 'offerup'",
+        "source_url": "TEXT",
     },
 }
 
@@ -140,7 +150,7 @@ LISTING_COLUMNS = (
     "listing_id", "title", "price", "original_price", "condition", "category_id",
     "category_path", "description", "post_date", "state", "location_name", "latitude",
     "longitude", "shipping_enabled", "local_pickup", "photo_url", "photo_count",
-    "seller_id", "source_city", "scraped_at",
+    "seller_id", "source_city", "platform", "source_url", "scraped_at",
 )
 
 
@@ -178,6 +188,7 @@ def _seller_from_row(row: Any) -> Seller:
         location=row["location"],
         avatar_url=row["avatar_url"],
         fetched_at=row["fetched_at"] or "",
+        platform=row["platform"] or "offerup",
     )
 
 
@@ -203,6 +214,7 @@ def _listing_from_row(row: Any) -> Listing:
             location=row["seller_location"],
             avatar_url=row["seller_avatar_url"],
             fetched_at=row["seller_fetched_at"] or "",
+            platform=row["seller_platform"] or "offerup",
         )
     return Listing(
         listing_id=row["listing_id"],
@@ -224,6 +236,8 @@ def _listing_from_row(row: Any) -> Listing:
         photo_count=row["photo_count"] or 0,
         seller=seller,
         source_city=row["source_city"],
+        platform=row["platform"] or "offerup",
+        source_url=row["source_url"],
         scraped_at=row["scraped_at"] or "",
     )
 
@@ -286,11 +300,19 @@ class Database:
             )
             self._conn.commit()
 
-    def get_seller(self, seller_id: str, max_age_hours: float | None = None) -> Seller | None:
+    def get_seller(
+        self,
+        seller_id: str,
+        max_age_hours: float | None = None,
+        platform: str | None = None,
+    ) -> Seller | None:
+        query = "SELECT * FROM sellers WHERE seller_id = ?"
+        params: list[Any] = [seller_id]
+        if platform:
+            query += " AND platform = ?"
+            params.append(platform)
         with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM sellers WHERE seller_id = ?", (seller_id,)
-            ).fetchone()
+            row = self._conn.execute(query, params).fetchone()
         if row is None:
             return None
         if max_age_hours is not None:
@@ -311,7 +333,8 @@ class Database:
             listing.longitude, int(listing.shipping_enabled), int(listing.local_pickup),
             listing.photo_url, listing.photo_count,
             listing.seller.seller_id if listing.seller else None,
-            listing.source_city, listing.scraped_at,
+            listing.source_city, listing.platform, listing.source_url,
+            listing.scraped_at,
         ]
         placeholders = ", ".join("?" * len(LISTING_COLUMNS))
         with self._lock:
@@ -322,11 +345,21 @@ class Database:
             )
             self._conn.commit()
 
-    def has_listing(self, listing_id: str, max_age_hours: float | None = None) -> bool:
+    def has_listing(
+        self,
+        listing_id: str,
+        max_age_hours: float | None = None,
+        platform: str | None = None,
+    ) -> bool:
+        # Номера у разных площадок свои и могут совпасть, поэтому кэш
+        # считается пригодным только для той площадки, что его записала.
+        query = "SELECT scraped_at FROM listings WHERE listing_id = ?"
+        params: list[Any] = [listing_id]
+        if platform:
+            query += " AND platform = ?"
+            params.append(platform)
         with self._lock:
-            row = self._conn.execute(
-                "SELECT scraped_at FROM listings WHERE listing_id = ?", (listing_id,)
-            ).fetchone()
+            row = self._conn.execute(query, params).fetchone()
         if row is None:
             return False
         if max_age_hours is None:
@@ -335,7 +368,10 @@ class Database:
         return scraped is not None and _utcnow() - scraped <= timedelta(hours=max_age_hours)
 
     def iter_listings(
-        self, listing_ids: Iterable[str] | None = None, category_prefix: str | None = None
+        self,
+        listing_ids: Iterable[str] | None = None,
+        category_prefix: str | None = None,
+        platform: str | None = None,
     ) -> Iterator[Listing]:
         """Прочитать объявления вместе с продавцами."""
         query = (
@@ -355,6 +391,9 @@ class Database:
             # "1" должен захватывать 1, 1.2, 1.2.3 — но не 10.
             conditions.append("(l.category_id = ? OR l.category_id LIKE ?)")
             params.extend([category_prefix, f"{category_prefix}.%"])
+        if platform:
+            conditions.append("l.platform = ?")
+            params.append(platform)
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
 
@@ -558,6 +597,7 @@ CREATE TABLE IF NOT EXISTS sellers (
     response_time         TEXT,
     location              TEXT,
     avatar_url            TEXT,
+    platform              TEXT NOT NULL DEFAULT 'offerup',
     fetched_at            TEXT
 );
 
@@ -581,6 +621,8 @@ CREATE TABLE IF NOT EXISTS listings (
     photo_count      INTEGER NOT NULL DEFAULT 0,
     seller_id        TEXT,
     source_city      TEXT,
+    platform         TEXT NOT NULL DEFAULT 'offerup',
+    source_url       TEXT,
     scraped_at       TEXT
 );
 
@@ -595,6 +637,12 @@ CREATE TABLE IF NOT EXISTS crawl_state (
     done_at     TEXT,
     PRIMARY KEY (category_id, zip_code, page)
 );
+
+-- Колонки, появившиеся после первого релиза: база на проде создана раньше,
+-- а CREATE TABLE IF NOT EXISTS её не трогает.
+ALTER TABLE sellers  ADD COLUMN IF NOT EXISTS platform   TEXT NOT NULL DEFAULT 'offerup';
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS platform   TEXT NOT NULL DEFAULT 'offerup';
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS source_url TEXT;
 """
 
 
@@ -643,11 +691,19 @@ class PostgresDatabase:
                 values,
             )
 
-    def get_seller(self, seller_id: str, max_age_hours: float | None = None) -> Seller | None:
+    def get_seller(
+        self,
+        seller_id: str,
+        max_age_hours: float | None = None,
+        platform: str | None = None,
+    ) -> Seller | None:
+        query = "SELECT * FROM sellers WHERE seller_id = %s"
+        params: list[Any] = [seller_id]
+        if platform:
+            query += " AND platform = %s"
+            params.append(platform)
         with self._pool.connection() as connection:
-            row = connection.execute(
-                "SELECT * FROM sellers WHERE seller_id = %s", (seller_id,)
-            ).fetchone()
+            row = connection.execute(query, params).fetchone()
         if row is None:
             return None
         if max_age_hours is not None:
@@ -673,7 +729,8 @@ class PostgresDatabase:
             listing.latitude, listing.longitude, bool(listing.shipping_enabled),
             bool(listing.local_pickup), listing.photo_url, listing.photo_count,
             listing.seller.seller_id if listing.seller else None,
-            listing.source_city, listing.scraped_at,
+            listing.source_city, listing.platform, listing.source_url,
+            listing.scraped_at,
         ]
         with self._pool.connection() as connection:
             connection.execute(
@@ -682,11 +739,19 @@ class PostgresDatabase:
                 values,
             )
 
-    def has_listing(self, listing_id: str, max_age_hours: float | None = None) -> bool:
+    def has_listing(
+        self,
+        listing_id: str,
+        max_age_hours: float | None = None,
+        platform: str | None = None,
+    ) -> bool:
+        query = "SELECT scraped_at FROM listings WHERE listing_id = %s"
+        params: list[Any] = [listing_id]
+        if platform:
+            query += " AND platform = %s"
+            params.append(platform)
         with self._pool.connection() as connection:
-            row = connection.execute(
-                "SELECT scraped_at FROM listings WHERE listing_id = %s", (listing_id,)
-            ).fetchone()
+            row = connection.execute(query, params).fetchone()
         if row is None:
             return False
         if max_age_hours is None:
@@ -695,7 +760,10 @@ class PostgresDatabase:
         return scraped is not None and _utcnow() - scraped <= timedelta(hours=max_age_hours)
 
     def iter_listings(
-        self, listing_ids: Iterable[str] | None = None, category_prefix: str | None = None
+        self,
+        listing_ids: Iterable[str] | None = None,
+        category_prefix: str | None = None,
+        platform: str | None = None,
     ) -> Iterator[Listing]:
         query = (
             "SELECT l.*, "
@@ -713,6 +781,9 @@ class PostgresDatabase:
         if category_prefix:
             conditions.append("(l.category_id = %s OR l.category_id LIKE %s)")
             params.extend([category_prefix, f"{category_prefix}.%"])
+        if platform:
+            conditions.append("l.platform = %s")
+            params.append(platform)
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
 

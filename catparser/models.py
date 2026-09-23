@@ -39,10 +39,14 @@ class Seller:
     location: str | None = None
     avatar_url: str | None = None
     fetched_at: str = ""
+    #: Ключ площадки из реестра `platforms` — от него зависит адрес профиля.
+    platform: str = "offerup"
 
     @property
     def url(self) -> str:
-        return f"https://offerup.com/p/{self.seller_id}"
+        from .platforms import seller_url
+
+        return seller_url(self.platform, self.seller_id)
 
 
 @dataclass
@@ -68,11 +72,22 @@ class Listing:
     photo_count: int = 0
     seller: Seller | None = None
     source_city: str | None = None
+    #: Ключ площадки из реестра `platforms`. Хранится вместе с объявлением,
+    #: потому что кэш общий на все площадки: по нему собирается адрес и
+    #: разводятся одинаковые идентификаторы с разных сайтов.
+    platform: str = "offerup"
+    #: Канонический адрес, если по одному идентификатору его не собрать.
+    #: У equirodi в адресе обязателен раздел, поэтому ссылка приходит с ленты.
+    source_url: str | None = None
     scraped_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     @property
     def url(self) -> str:
-        return f"https://offerup.com/item/detail/{self.listing_id}"
+        if self.source_url:
+            return self.source_url
+        from .platforms import listing_url
+
+        return listing_url(self.platform, self.listing_id)
 
     @property
     def condition_label(self) -> str | None:

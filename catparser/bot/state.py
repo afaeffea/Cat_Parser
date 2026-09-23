@@ -7,7 +7,8 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from ..filters import ListingFilter, Range, parse_date, parse_range
-from .labels import CATEGORY_ORDER, category_line
+from ..platforms import REGISTRY, supported_filters
+from .labels import category_line, category_order
 
 # Шаги мастера в порядке прохождения. Город идёт первым: от него зависит
 # вся остальная выдача.
@@ -18,6 +19,8 @@ STEPS = (
     "shipping",
     "registered",
     "listings",
+    # Тип продавца: есть не везде — на OfferUp сайт его не показывает.
+    "seller_type",
     "published",
     "reviews",
     "limit",
@@ -25,14 +28,35 @@ STEPS = (
     "preset",
 )
 
+
+def steps_for(platform: str) -> tuple[str, ...]:
+    """Шаги мастера для площадки — в том же порядке, но без лишних.
+
+    Площадка объявляет, какие фильтры она умеет (`Platform.supported_filters`).
+    Всё остальное не показывается: фильтр, который сайт не поддерживает,
+    вводил бы в заблуждение.
+    """
+    allowed = supported_filters(platform)
+    if not allowed:
+        return STEPS
+    return tuple(step for step in STEPS if step in allowed)
+
+
 # Сколько последних дней предлагать кнопками на шаге «дата публикации».
 PUBLISHED_DAYS = 5
 # Сколько лет назад предлагать на шаге «регистрация продавца».
 REGISTERED_YEARS = 6
 
-# Верхняя граница для «кол-ва объявлений у продавца»: сайт отдаёт список
-# страницами по 12, поэтому точно проверить можно только значения до 11.
+# Верхняя граница для «кол-ва объявлений у продавца» на OfferUp: сайт отдаёт
+# список страницами по 12, поэтому точно проверить можно только до 11.
+# У площадок с готовым счётчиком потолка нет — см. `max_listings_limit`.
 MAX_LISTINGS_LIMIT = 11
+
+
+def max_listings_limit(platform: str) -> int | None:
+    """Потолок для шага «кол-во объявлений»; None — потолка нет."""
+    known = REGISTRY.get(platform)
+    return known.max_listings_limit if known else MAX_LISTINGS_LIMIT
 
 
 def recent_days(today: date | None = None, count: int = PUBLISHED_DAYS) -> list[date]:
@@ -62,6 +86,9 @@ class FilterState:
     shipping_only: bool = False
     registered_year: int | None = None
     max_active_listings: int | None = None
+    # True — оставить только частных продавцов, отбросив профессиональные
+    # аккаунты. Работает там, где площадка помечает тип аккаунта.
+    only_private: bool = False
     published_from: str | None = None
     max_reviews: int | None = None
     limit: int | None = 30
@@ -78,6 +105,7 @@ class FilterState:
             "shipping_only": self.shipping_only,
             "registered_year": self.registered_year,
             "max_active_listings": self.max_active_listings,
+            "only_private": self.only_private,
             "published_from": self.published_from,
             "max_reviews": self.max_reviews,
             "limit": self.limit,
@@ -93,17 +121,29 @@ class FilterState:
 
     # -- операции мастера ----------------------------------------------------
 
+    @property
+    def category_ids(self) -> list[str]:
+        """Все категории выбранной площадки в порядке кнопок."""
+        return category_order(self.platform)
+
+    @property
+    def steps(self) -> tuple[str, ...]:
+        """Шаги мастера, которые проходит эта площадка."""
+        return steps_for(self.platform)
+
     def toggle_category(self, cid: str) -> None:
+        order = self.category_ids
         if cid in self.categories:
             self.categories.remove(cid)
         else:
             self.categories.append(cid)
             # Держим порядок таким же, как на клавиатуре.
-            self.categories.sort(key=CATEGORY_ORDER.index)
+            self.categories.sort(key=order.index)
 
     def select_all_categories(self) -> None:
         """Переключатель «Все категории»: выбрать все либо снять всё."""
-        self.categories = [] if len(self.categories) == len(CATEGORY_ORDER) else list(CATEGORY_ORDER)
+        order = self.category_ids
+        self.categories = [] if len(self.categories) == len(order) else list(order)
 
     # -- перевод в фильтр парсера --------------------------------------------
 
@@ -132,6 +172,7 @@ class FilterState:
             published_from=self.published_date,
             max_active_listings=self.max_active_listings,
             max_reviews=self.max_reviews,
+            exclude_business=self.only_private,
         )
 
     # -- вывод ---------------------------------------------------------------
@@ -149,9 +190,11 @@ class FilterState:
             head = ["🛍️ Категория:"]
             if not self.categories:
                 return head + ["┗ не выбрана"]
-            if len(self.categories) == len(CATEGORY_ORDER):
+            if len(self.categories) == len(self.category_ids):
                 return head + ["┗ 👀Все категории"]
-            return head + [f"┗ {category_line(cid)}" for cid in self.categories]
+            return head + [
+                f"┗ {category_line(cid, self.platform)}" for cid in self.categories
+            ]
 
         if step == "sales":
             return ["👥 Диапазон продаж:", f"┗ {self.sales}" if self.sales else "┗ 🔴Без фильтра"]
@@ -174,6 +217,12 @@ class FilterState:
                 f"┗ {self.max_active_listings}"
                 if self.max_active_listings is not None
                 else "┗ 🔴Без фильтра",
+            ]
+
+        if step == "seller_type":
+            return [
+                "🧑‍🌾 Тип продавца:",
+                "┗ 🙋Только частные" if self.only_private else "┗ 🔴Без фильтра",
             ]
 
         if step == "published":
@@ -208,14 +257,15 @@ class FilterState:
     def progress(self, step: str, scope_title: str = "") -> str:
         """Что уже выбрано к моменту шага `step` — показывается над вопросом."""
         lines = ["🌐 Площадка:", f"┗ {self.platform_title}"]
-        for done in STEPS[: STEPS.index(step)]:
+        order = self.steps
+        for done in order[: order.index(step)]:
             lines.extend(self.line_for(done, scope_title))
         return "\n".join(lines)
 
     def render(self, scope_title: str = "") -> str:
         """Блок с фильтрами в том виде, в каком его показывает бот."""
         lines = ["🎛️ Фильтры:", "🌐 Площадка:", f"┗ {self.platform_title}"]
-        for step in STEPS:
+        for step in self.steps:
             if step == "city" and not scope_title:
                 continue  # область поиска печатается отдельной строкой ниже
             lines.extend(self.line_for(step, scope_title))

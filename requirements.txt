@@ -1,7 +1,7 @@
 # Обязательное
 httpx>=0.27
 
-# Телеграм-бот (python -m offerup_parser bot)
+# Телеграм-бот (python -m catparser bot)
 aiogram>=3.13
 
 # PostgreSQL. asyncpg — для бота (async), psycopg — для кэша обхода,
@@ -9,6 +9,9 @@ aiogram>=3.13
 # откатывается на SQLite и эти пакеты не нужны.
 asyncpg>=0.29
 psycopg[binary,pool]>=3.1
+
+# Разбор HTML площадок, которые отдают разметку, а не JSON (equirodi).
+selectolax>=0.3.21
 
 # Для выгрузки в .xlsx (CSV и JSON работают без него)
 openpyxl>=3.1

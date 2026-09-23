@@ -19,7 +19,6 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, FSInputFile, InputMediaDocument, Message
 
 from ..filters import FilterError, parse_range
-from ..locations import find_location, load_cities
 from ..models import Listing, SearchLocation
 from . import exports, media
 from .cards import render_card
@@ -42,13 +41,17 @@ from .keyboards import (
     searching_keyboard,
     settings_keyboard,
 )
-from ..platforms import titles
+from ..platforms import (
+    find_location as platform_find_location,
+    locations as platform_locations,
+    titles,
+)
 from .search import SearchProgress, SearchRun, SearchSettings
 from .userdb import Store
 from .state import (
     MAX_LISTINGS_LIMIT,
-    STEPS,
     FilterState,
+    max_listings_limit,
     parse_positive_int,
     parse_user_date,
 )
@@ -88,15 +91,17 @@ WELCOME = (
 
 HELP = (
     "ℹ️ <b>Как это работает</b>\n\n"
-    "«🔍 Новый поиск» — мастер из девяти шагов: сначала область поиска, "
-    "затем фильтры. В конце можно сохранить набор фильтров как пресет "
-    "и запускать его потом одним нажатием.\n\n"
+    "«🔍 Новый поиск» — сначала площадка, затем область поиска и фильтры. "
+    "Набор вопросов зависит от площадки: спрашивается только то, что сайт "
+    "действительно умеет фильтровать. В конце можно сохранить набор фильтров "
+    "как пресет и запускать его потом одним нажатием.\n\n"
     "<b>Про фильтры</b>\n"
-    "• <b>Продажи</b> — счётчик <code>itemsSold</code> из профиля продавца.\n"
-    f"• <b>Кол-во объявлений</b> — активные объявления продавца, точно до {MAX_LISTINGS_LIMIT}: "
-    "сайт отдаёт их страницами по 12.\n"
+    "• <b>Продажи</b> — счётчик продаж из профиля продавца (есть на OfferUp).\n"
+    f"• <b>Кол-во объявлений</b> — активные объявления продавца. На OfferUp "
+    f"точно до {MAX_LISTINGS_LIMIT}: сайт отдаёт их страницами по 12. "
+    "На Equirodi счётчик точный.\n"
     "• <b>Регистрация</b> — не раньше 1 января выбранного года.\n\n"
-    "«⚙️ Настройки» — область поиска, часовой пояс, повторы и пресеты."
+    "«⚙️ Настройки» — область поиска, повторы и пресеты."
 )
 
 
@@ -126,24 +131,32 @@ async def current_scope(fsm: FSMContext) -> str:
     return data.get("zip") or (config.default_zip if config else ALL_CITIES)
 
 
-def scope_locations(scope: str) -> list[SearchLocation]:
+def scope_locations(scope: str, platform: str = "offerup") -> list[SearchLocation]:
     if scope == ALL_CITIES:
-        return load_cities()
-    return [find_location(scope)]
+        return platform_locations(platform)
+    return [platform_find_location(platform, scope)]
 
 
-def scope_title(scope: str) -> str:
-    if scope == ALL_CITIES:
-        return f"🇺🇸 Вся США ({len(load_cities())} городов)"
-    location = find_location(scope)
+def scope_title(scope: str, platform: str = "offerup") -> str:
+    """Подпись области поиска.
+
+    У площадки без географической привязки точка всего одна, и писать
+    «вся страна (1 город)» было бы странно — показываем её название.
+    """
+    pool = platform_locations(platform)
+    if scope == ALL_CITIES or len(pool) <= 1:
+        if len(pool) == 1:
+            return pool[0].city
+        return f"🇺🇸 Вся США ({len(pool)} городов)"
+    location = platform_find_location(platform, scope)
     return f"{location.city}, {location.state}"
 
 
-def scope_page(scope: str) -> int:
+def scope_page(scope: str, platform: str = "offerup") -> int:
     """Страница списка городов, на которой находится выбранный город."""
     if scope == ALL_CITIES:
         return 0
-    for index, location in enumerate(load_cities()):
+    for index, location in enumerate(platform_locations(platform)):
         if location.zip_code == scope:
             return index // CITIES_PER_PAGE
     return 0
@@ -192,16 +205,19 @@ async def show_step(message: Message, fsm: FSMContext, step: str, new: bool = Fa
     await fsm.update_data(step=step, typing=None)
     await fsm.set_state(Wizard.choosing)
 
-    markup = keyboard_for(step, state, scope, scope_page(scope), with_presets=True)
+    title = scope_title(scope, state.platform)
+    markup = keyboard_for(
+        step, state, scope, scope_page(scope, state.platform), with_presets=True
+    )
     # Над вопросом показываем уже сделанный выбор — видно, что нажал до этого.
-    done = state.progress(step, scope_title(scope))
+    done = state.progress(step, title)
     text = f"{done}\n\n{STEP_PROMPTS[step]}" if done else STEP_PROMPTS[step]
     if step == "city":
-        text += f"\n\nСейчас выбрано: {scope_title(scope)}"
+        text += f"\n\nСейчас выбрано: {title}"
     if step == "preset":
         # Имя вводится текстом, поэтому сразу переводим бота в ожидание ввода:
         # пользователю не нужно ничего нажимать, чтобы начать печатать.
-        text = f"{state.render(scope_title(scope))}\n\n{STEP_PROMPTS[step]}"
+        text = f"{state.render(title)}\n\n{STEP_PROMPTS[step]}"
         await fsm.update_data(typing="preset")
         await fsm.set_state(Wizard.typing)
 
@@ -213,9 +229,11 @@ async def show_step(message: Message, fsm: FSMContext, step: str, new: bool = Fa
 
 async def advance(message: Message, fsm: FSMContext, step: str) -> None:
     """Перейти к следующему шагу или показать подтверждение."""
-    index = STEPS.index(step)
-    if index + 1 < len(STEPS):
-        await show_step(message, fsm, STEPS[index + 1])
+    # Набор шагов зависит от площадки: лишние вопросы она просто не задаёт.
+    steps = (await get_state(fsm)).steps
+    index = steps.index(step) if step in steps else -1
+    if 0 <= index and index + 1 < len(steps):
+        await show_step(message, fsm, steps[index + 1])
     else:
         await show_summary(message, fsm)
 
@@ -224,7 +242,7 @@ async def show_summary(message: Message, fsm: FSMContext) -> None:
     state = await get_state(fsm)
     scope = await current_scope(fsm)
     await fsm.update_data(step="summary")
-    text = state.render(scope_title(scope))
+    text = state.render(scope_title(scope, state.platform))
     await media.update(message, text, confirm_keyboard())
 
 
@@ -264,8 +282,9 @@ async def show_profile(message: Message) -> None:
 async def show_settings(message: Message, fsm: FSMContext, new: bool = False) -> None:
     chat_id = message.chat.id
     scope = await current_scope(fsm)
+    filters = await get_state(fsm)
     markup = settings_keyboard(
-        scope_title(scope), repeat_label(await chat_repeat_raw(chat_id))
+        scope_title(scope, filters.platform), repeat_label(await chat_repeat_raw(chat_id))
     )
     text = "⚙️ Настройки"
     if new:
@@ -384,6 +403,7 @@ async def on_city(callback: CallbackQuery, state: FSMContext) -> None:
     value = callback.data.split(":", 1)[1]
     data = await state.get_data()
 
+    filters = await get_state(state)
     if value == "done":
         scope = await current_scope(state)
         if data.get("scope_from") == "settings":
@@ -391,18 +411,19 @@ async def on_city(callback: CallbackQuery, state: FSMContext) -> None:
             await show_settings(callback.message, state)
         else:
             await advance(callback.message, state, "city")
-        await callback.answer(scope_title(scope))
+        await callback.answer(scope_title(scope, filters.platform))
         return
 
     await state.update_data(zip=value)
-    filters = await get_state(state)
     try:
         await callback.message.edit_reply_markup(
-            reply_markup=keyboard_for("city", filters, value, scope_page(value))
+            reply_markup=keyboard_for(
+                "city", filters, value, scope_page(value, filters.platform)
+            )
         )
     except TelegramBadRequest:
         pass
-    await callback.answer(scope_title(value))
+    await callback.answer(scope_title(value, filters.platform))
 
 
 @router.callback_query(F.data == "nav:back")
@@ -410,13 +431,14 @@ async def on_back(callback: CallbackQuery, state: FSMContext) -> None:
     """Шаг назад: к предыдущему вопросу, а с первого — к выбору режима."""
     data = await state.get_data()
     step = data.get("step")
+    steps = (await get_state(state)).steps
 
     if step in (None, "summary"):
-        await show_step(callback.message, state, STEPS[-1])
-    elif step == STEPS[0]:
+        await show_step(callback.message, state, steps[-1])
+    elif step == steps[0] or step not in steps:
         await show_mode(callback.message, state)
     else:
-        await show_step(callback.message, state, STEPS[STEPS.index(step) - 1])
+        await show_step(callback.message, state, steps[steps.index(step) - 1])
     await callback.answer()
 
 
@@ -471,6 +493,15 @@ async def on_shipping(callback: CallbackQuery, state: FSMContext) -> None:
     filters.shipping_only = callback.data.endswith("yes")
     await save_state(state, filters)
     await advance(callback.message, state, "shipping")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("stype:"))
+async def on_seller_type(callback: CallbackQuery, state: FSMContext) -> None:
+    filters = await get_state(state)
+    filters.only_private = callback.data.endswith("private")
+    await save_state(state, filters)
+    await advance(callback.message, state, "seller_type")
     await callback.answer()
 
 
@@ -563,7 +594,11 @@ async def on_typed(message: Message, state: FSMContext) -> None:
             parse_range(text)  # проверяем формат, храним как ввёл пользователь
             filters.sales = text
         elif step == "listings":
-            filters.max_active_listings = parse_positive_int(text, MAX_LISTINGS_LIMIT)
+            # Потолок зависит от площадки: OfferUp считает объявления
+            # страницами по 12, equirodi отдаёт готовое число без потолка.
+            filters.max_active_listings = parse_positive_int(
+                text, max_listings_limit(filters.platform)
+            )
         elif step == "published":
             filters.published_from = parse_user_date(text)
         elif step == "reviews":
@@ -606,7 +641,8 @@ async def save_preset(message: Message, state: FSMContext, name: str) -> None:
     await state.update_data(typing=None, step="summary")
     await media.send(
         message,
-        f"💾 Пресет «{clean}» сохранён.\n\n{filters.render(scope_title(scope))}",
+        f"💾 Пресет «{clean}» сохранён.\n\n"
+        f"{filters.render(scope_title(scope, filters.platform))}",
         confirm_keyboard(),
     )
 
@@ -658,7 +694,7 @@ async def show_presets(message: Message, fsm: FSMContext) -> None:
             state = FilterState.from_dict(preset["filters"])
             lines.append(
                 f"• <b>{preset['name']}</b> — продажи {state.sales or 'любые'}, "
-                f"{scope_title(preset['scope'])}"
+                f"{scope_title(preset['scope'], state.platform)}"
             )
         text = "\n".join(lines)
     await media.update(message, text, presets_keyboard(presets, "mode:back"))
@@ -679,10 +715,11 @@ async def on_settings(callback: CallbackQuery, state: FSMContext) -> None:
     elif action == "scope":
         await state.update_data(scope_from="settings")
         scope = await current_scope(state)
+        filters = await get_state(state)
         await media.update(
             callback.message,
-            f"🌎 Где искать?\n\nСейчас выбрано: {scope_title(scope)}",
-            keyboard_for("city", await get_state(state), scope, scope_page(scope)),
+            f"🌎 Где искать?\n\nСейчас выбрано: {scope_title(scope, filters.platform)}",
+            keyboard_for("city", filters, scope, scope_page(scope, filters.platform)),
         )
     elif action == "repeat":
         await media.update(
@@ -731,7 +768,7 @@ async def on_run(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(None)
     scope = await current_scope(state)
     settings = SearchSettings(
-        locations=scope_locations(scope),
+        locations=scope_locations(scope, filters.platform),
         database_url=config.database_url if config else None,
         db_path=db_path(),
         delay=config.delay if config else 0.25,

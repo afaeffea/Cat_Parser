@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
+from typing import Callable
 
 from .models import SearchLocation
 
@@ -86,17 +87,26 @@ def resolve_targets(
     cities_file: str | Path | None,
     city_names: list[str] | None,
     limit: int | None,
+    pool: list[SearchLocation] | None = None,
+    finder: Callable[[str], SearchLocation] | None = None,
 ) -> list[SearchLocation]:
     """Собрать итоговый список точек обхода из аргументов CLI.
 
-    Приоритет: `--zip` (одна точка) > `--city` (перечисление) > весь файл.
+    Приоритет: `--zip` (одна точка) > `--city` (перечисление) > весь список.
+
+    `pool` и `finder` задаёт площадка: у OfferUp это 128 городов США из CSV,
+    у сайтов без географической привязки — одна точка на всю выдачу.
     """
-    pool = load_cities(cities_file)
+    if pool is None:
+        pool = load_cities(cities_file)
+    if finder is None:
+        def finder(name: str) -> SearchLocation:
+            return find_location(name, pool)
 
     if zip_code:
-        targets = [find_location(zip_code, pool)]
+        targets = [finder(zip_code)]
     elif city_names:
-        targets = [find_location(name, pool) for name in city_names]
+        targets = [finder(name) for name in city_names]
     else:
         targets = pool
 

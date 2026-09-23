@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..platforms.equirodi.categories import SECTIONS as EQUIRODI_SECTIONS
+
 # cid корневой категории OfferUp -> (эмодзи, русское название).
 # Порядок совпадает с порядком кнопок в боте и с нумерацией категорий на сайте.
 CATEGORY_LABELS: dict[str, tuple[str, str]] = {
@@ -23,16 +25,33 @@ CATEGORY_LABELS: dict[str, tuple[str, str]] = {
 
 CATEGORY_ORDER = list(CATEGORY_LABELS)
 
+# Подписи разделов у каждой площадки свои. У equirodi они живут в самой
+# площадке рядом со слагами — так список разделов остаётся в одном месте.
+CATEGORIES_BY_PLATFORM: dict[str, dict[str, tuple[str, str]]] = {
+    "offerup": CATEGORY_LABELS,
+    "equirodi": EQUIRODI_SECTIONS,
+}
 
-def category_button(cid: str, selected: bool) -> str:
+
+def categories_for(platform: str) -> dict[str, tuple[str, str]]:
+    """Категории площадки: идентификатор -> (эмодзи, название)."""
+    return CATEGORIES_BY_PLATFORM.get(platform, CATEGORY_LABELS)
+
+
+def category_order(platform: str) -> list[str]:
+    """Порядок кнопок категорий на площадке."""
+    return list(categories_for(platform))
+
+
+def category_button(cid: str, selected: bool, platform: str = "offerup") -> str:
     """Подпись кнопки категории; выбранная помечается галочкой."""
-    emoji, name = CATEGORY_LABELS[cid]
+    emoji, name = categories_for(platform).get(cid, ("", cid))
     return f"{'✅ ' if selected else ''}{emoji}{name}"
 
 
-def category_line(cid: str) -> str:
+def category_line(cid: str, platform: str = "offerup") -> str:
     """Подпись категории для блока с фильтрами."""
-    emoji, name = CATEGORY_LABELS[cid]
+    emoji, name = categories_for(platform).get(cid, ("", cid))
     return f"{emoji}{name}"
 
 

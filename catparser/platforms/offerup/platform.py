@@ -14,7 +14,7 @@ from typing import ClassVar
 
 from ...locations import find_location, load_cities
 from ...models import FeedTile, Listing, SearchLocation, Seller
-from ...net.client import HttpClient
+from ...net.client import HttpClient, extract_next_data
 from ...taxonomy import Category, Taxonomy
 from ..base import Platform
 from .feed import parse_feed_page
@@ -33,6 +33,15 @@ class OfferUp(Platform):
     title: ClassVar[str] = "🛒 OfferUp"
     # props.pageProps.paginatedOptions.pageNumberLimit
     max_pages: ClassVar[int] = 50
+    # Сайт отдаёт все метрики продавца, поэтому мастер идёт целиком.
+    supported_filters: ClassVar[frozenset[str]] = frozenset(
+        {
+            "city", "categories", "sales", "shipping", "registered",
+            "listings", "published", "reviews", "limit", "preset",
+        }
+    )
+    # Объявления продавца приходят страницами по 12: выше 11 не проверить.
+    max_listings_limit: ClassVar[int | None] = 11
 
     def __init__(
         self,
@@ -49,6 +58,9 @@ class OfferUp(Platform):
             max_retries=max_retries,
             proxy=proxy,
             respect_robots=respect_robots,
+            # Страница без __NEXT_DATA__ — почти всегда challenge Cloudflare,
+            # поэтому такой ответ считаем неудачей и повторяем запрос.
+            html_guard=extract_next_data,
         )
         self._location: SearchLocation | None = None
 
@@ -77,10 +89,12 @@ class OfferUp(Platform):
 
     # -- география -----------------------------------------------------------
 
-    def locations(self) -> list[SearchLocation]:
+    @classmethod
+    def locations(cls) -> list[SearchLocation]:
         return load_cities()
 
-    def find_location(self, key: str) -> SearchLocation:
+    @classmethod
+    def find_location(cls, key: str) -> SearchLocation:
         return find_location(key)
 
     def use_location(self, location: SearchLocation) -> None:
@@ -125,8 +139,13 @@ class OfferUp(Platform):
         data = self.client.get_next_data(self.feed_url(category, page, condition))
         return parse_feed_page(data)
 
-    def listing_url(self, listing_id: str) -> str:
+    @classmethod
+    def listing_url(cls, listing_id: str) -> str:
         return f"{BASE_URL}/item/detail/{listing_id}"
+
+    @classmethod
+    def seller_url(cls, seller_id: str) -> str:
+        return f"{BASE_URL}/p/{seller_id}"
 
     def fetch_listing(self, listing_id: str) -> Listing:
         return fetch_listing(self.client, listing_id)

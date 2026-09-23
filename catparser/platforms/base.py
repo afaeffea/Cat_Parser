@@ -15,6 +15,13 @@ from ..models import FeedTile, Listing, SearchLocation
 from ..taxonomy import Taxonomy
 
 
+class ListingParseError(RuntimeError):
+    """Страница объявления не разобралась: снято с публикации или сменилась схема.
+
+    Общий для всех площадок, чтобы оркестратор не знал про конкретный сайт.
+    """
+
+
 class Platform(ABC):
     """Одна торговая площадка."""
 
@@ -24,6 +31,19 @@ class Platform(ABC):
     title: ClassVar[str]
     #: Потолок страниц ленты, дальше сайт всё равно ничего не отдаёт.
     max_pages: ClassVar[int] = 50
+    #: Шаги мастера фильтров, которые на этой площадке имеют смысл
+    #: (имена из `bot.state.STEPS`). Мастер показывает только их: фильтр,
+    #: который сайт не поддерживает, не должен существовать даже на экране.
+    supported_filters: ClassVar[frozenset[str]] = frozenset()
+    #: Отсортирована ли лента от свежих к старым. Если нет, оркестратор
+    #: не применяет ранний выход по дате публикации: за «старым» участком
+    #: там вполне может идти свежее объявление.
+    feed_sorted_by_date: ClassVar[bool] = True
+    #: Символ валюты для карточек и выгрузки.
+    currency: ClassVar[str] = "$"
+    #: Потолок для фильтра «кол-во объявлений продавца». None — потолка нет,
+    #: сайт отдаёт точное число. Число означает «выше этого проверить нечем».
+    max_listings_limit: ClassVar[int | None] = None
 
     # -- жизненный цикл ------------------------------------------------------
 
@@ -54,17 +74,35 @@ class Platform(ABC):
 
     # -- география -----------------------------------------------------------
 
+    @classmethod
     @abstractmethod
-    def locations(self) -> list[SearchLocation]:
-        """Все точки поиска, поддерживаемые площадкой."""
+    def locations(cls) -> list[SearchLocation]:
+        """Все точки поиска, поддерживаемые площадкой.
 
+        Метод класса: список нужен интерфейсу бота ещё до того, как поднят
+        сетевой клиент, — рисовать клавиатуру не должно стоить запроса.
+        """
+
+    @classmethod
     @abstractmethod
-    def find_location(self, key: str) -> SearchLocation:
+    def find_location(cls, key: str) -> SearchLocation:
         """Точка поиска по ZIP-коду или названию города."""
 
     @abstractmethod
     def use_location(self, location: SearchLocation) -> None:
         """Переключить выдачу на эту точку (у OfferUp — cookie `ou.location`)."""
+
+    # -- адреса --------------------------------------------------------------
+
+    @classmethod
+    @abstractmethod
+    def listing_url(cls, listing_id: str) -> str:
+        """Публичный адрес объявления — уходит в карточку бота и в выгрузку."""
+
+    @classmethod
+    def seller_url(cls, seller_id: str) -> str:
+        """Публичный адрес продавца. Пустая строка — если его нет."""
+        return ""
 
     # -- данные --------------------------------------------------------------
 

@@ -13,7 +13,6 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .config import ALL_CITIES
 from .labels import (
-    CATEGORY_ORDER,
     NO_FILTER,
     SHIPPING_ANY,
     SHIPPING_YES,
@@ -47,20 +46,25 @@ def _with_back(builder: InlineKeyboardBuilder, *sizes: int) -> InlineKeyboardMar
 
 
 def categories_keyboard(state: FilterState) -> InlineKeyboardMarkup:
-    """Мультивыбор категорий: две колонки, затем «Все» и «Подтвердить»."""
+    """Мультивыбор категорий: две колонки, затем «Все» и «Подтвердить».
+
+    Набор категорий берётся у выбранной площадки, поэтому у каждой он свой.
+    """
     builder = InlineKeyboardBuilder()
-    for cid in CATEGORY_ORDER:
+    order = state.category_ids
+    for cid in order:
         builder.button(
-            text=category_button(cid, cid in state.categories), callback_data=f"cat:{cid}"
+            text=category_button(cid, cid in state.categories, state.platform),
+            callback_data=f"cat:{cid}",
         )
-    all_selected = len(state.categories) == len(CATEGORY_ORDER)
+    all_selected = len(state.categories) == len(order)
     builder.button(
         text="👀 Снять все категории" if all_selected else "👀 Все категории",
         callback_data="cat:all",
     )
     builder.button(text="✅ Подтвердить выбор", callback_data="cat:done")
     builder.button(text=BACK, callback_data="nav:back")
-    builder.adjust(*([2] * (len(CATEGORY_ORDER) // 2)), 1, 1, 1)
+    builder.adjust(*([2] * (len(order) // 2)), *([1] if len(order) % 2 else []), 1, 1, 1)
     return builder.as_markup()
 
 
@@ -99,6 +103,18 @@ def listings_keyboard() -> InlineKeyboardMarkup:
     builder.button(text=CUSTOM, callback_data="lst:custom")
     builder.button(text=NO_FILTER, callback_data="lst:none")
     return _with_back(builder, 3, 2, 1, 1)
+
+
+def seller_type_keyboard() -> InlineKeyboardMarkup:
+    """Частные продавцы или все подряд.
+
+    Опирается на метку профессионального аккаунта, которую ставит сама
+    площадка, — поэтому шаг показывается только там, где такая метка есть.
+    """
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🙋Только частные", callback_data="stype:private")
+    builder.button(text=NO_FILTER, callback_data="stype:none")
+    return _with_back(builder, 2)
 
 
 def published_keyboard(today: date | None = None) -> InlineKeyboardMarkup:
@@ -276,6 +292,17 @@ def cities_keyboard(
     total_pages = max(1, (len(cities) + CITIES_PER_PAGE - 1) // CITIES_PER_PAGE)
     page = max(0, min(page, total_pages - 1))
 
+    # У площадки без географической привязки точка одна: кнопка «вся страна»
+    # и постраничный список были бы выбором из одного варианта.
+    if len(cities) <= 1:
+        label = cities[0].city if cities else "Вся выдача"
+        builder.button(text=f"✅ {label}", callback_data="city:all")
+        builder.button(text="✅ Подтвердить выбор", callback_data="city:done")
+        if with_presets:
+            builder.button(text="📂 Загрузить пресет", callback_data="mode:preset")
+        builder.button(text=BACK, callback_data="nav:back")
+        return _rows(builder, 1)
+
     mark = "✅ " if current == ALL_CITIES else ""
     builder.button(
         text=f"{mark}🇺🇸 Вся США ({len(cities)} городов)", callback_data="city:all"
@@ -318,6 +345,7 @@ STEP_PROMPTS = {
     "shipping": "📦 Выберите доставку:",
     "registered": "📅 Выберите минимальную дату регистрации продавца:",
     "listings": "📃 Укажите максимально допустимое количество объявлений у продавца:",
+    "seller_type": "🧑‍🌾 Какие продавцы вам нужны?",
     "published": "🕜 Введите минимальную дату публикации товара на сайте:",
     "reviews": "⭐️ Введите максимально допустимое количество комментариев у продавца:",
     "limit": "📋 Введите максимально допустимое количество объявлений, "
@@ -329,8 +357,11 @@ STEP_PROMPTS = {
 CUSTOM_PROMPTS = {
     "sales": "Введите диапазон продаж, например <code>0-20</code>, "
     "<code>5-</code> или <code>-30</code>:",
-    "listings": f"Введите число от 1 до {MAX_LISTINGS_LIMIT} "
-    "(больше сайт не раскрывает — он отдаёт объявления продавца страницами по 12):",
+    # Потолок здесь про OfferUp: там объявления продавца приходят страницами
+    # по 12. Площадки с готовым счётчиком принимают любое число — проверку
+    # делает `max_listings_limit` по ключу площадки.
+    "listings": f"Введите число (на OfferUp — не больше {MAX_LISTINGS_LIMIT}: "
+    "больше сайт не раскрывает, он отдаёт объявления продавца страницами по 12):",
     "published": "Введите дату в формате <code>ДД-ММ-ГГГГ</code>, "
     "например <code>17-09-2026</code>:",
     "reviews": "Введите максимальное количество комментариев, например <code>3</code>:",
@@ -345,9 +376,11 @@ def keyboard_for(
     with_presets: bool = False,
 ) -> InlineKeyboardMarkup:
     if step == "city":
-        from ..locations import load_cities
+        from ..platforms import locations as platform_locations
 
-        return cities_keyboard(load_cities(), scope, page, with_presets)
+        return cities_keyboard(
+            platform_locations(state.platform), scope, page, with_presets
+        )
     if step == "categories":
         return categories_keyboard(state)
     if step == "sales":
@@ -358,6 +391,8 @@ def keyboard_for(
         return registered_keyboard()
     if step == "listings":
         return listings_keyboard()
+    if step == "seller_type":
+        return seller_type_keyboard()
     if step == "published":
         return published_keyboard()
     if step == "reviews":

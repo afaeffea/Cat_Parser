@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 
 from ..models import Listing
+from ..platforms import currency, supported_filters
 
 # Предел подписи к фото в Telegram: считается по видимому тексту, разметка не в счёт.
 CAPTION_LIMIT = 1024
@@ -15,11 +16,11 @@ TAG_RE = re.compile(r"<[^>]+>")
 DESCRIPTION_LIMIT = 400
 
 
-def _money(value: float | None) -> str:
+def _money(value: float | None, symbol: str = "$") -> str:
     if value is None:
         return "—"
     text = f"{value:.2f}".rstrip("0").rstrip(".")
-    return f"{text} $"
+    return f"{text} {symbol}"
 
 
 def _parse(value: str | None) -> datetime | None:
@@ -135,14 +136,22 @@ def render_card(
     tz = timezone(timedelta(hours=tz_offset_hours))
     seller = listing.seller
 
+    # Какие метрики продавца площадка вообще показывает. Строку с нулём там,
+    # где сайт ничего не отдаёт, писать нельзя: на OfferUp «0 продаж» —
+    # осмысленное значение, и на другой площадке это читалось бы так же.
+    known = supported_filters(listing.platform)
+
     head = [
         field("🏷 Название", listing.title or "—"),
-        field("💵 Цена", _money(listing.price)),
+        field("💵 Цена", _money(listing.price, currency(listing.platform))),
         field("👤 Продавец", (seller.name or "—") if seller else "—"),
         field("🌐 Локация", listing.location_name or "—"),
-        field("🛒 Кол-во проданных", seller.items_sold if seller else 0),
-        field("🛍 Кол-во купленных", seller.items_purchased if seller else 0),
     ]
+    if "sales" in known:
+        head += [
+            field("🛒 Кол-во проданных", seller.items_sold if seller else 0),
+            field("🛍 Кол-во купленных", seller.items_purchased if seller else 0),
+        ]
 
     links = [
         link
@@ -167,13 +176,17 @@ def render_card(
         "",
         *_moment_lines(listing.post_date, "🗓", "Дата публикации", tz),
         f"💼 Кол-во объявлений: {listings_count}",
-        f"👥 Кол-во комментариев: {seller.reviews_count if seller else 0}",
-        f"⭐️ Рейтинг продавца: {rating}",
-        *_moment_lines(
-            seller.joined if seller else None, "🗓", "Дата регистрации продавца", tz
-        ),
-        f"👁️ Просмотров в боте: {views}",
     ]
+    if "reviews" in known:
+        tail += [
+            f"👥 Кол-во комментариев: {seller.reviews_count if seller else 0}",
+            f"⭐️ Рейтинг продавца: {rating}",
+        ]
+    if "registered" in known:
+        tail += _moment_lines(
+            seller.joined if seller else None, "🗓", "Дата регистрации продавца", tz
+        )
+    tail.append(f"👁️ Просмотров в боте: {views}")
 
     # Описание получает место, оставшееся до лимита: урезаем только его,
     # чтобы блок продавца и ссылки никогда не обрывались на полуслове.

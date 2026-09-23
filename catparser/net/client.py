@@ -14,8 +14,7 @@ import random
 import re
 import threading
 import time
-import urllib.parse
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -60,7 +59,15 @@ class _RateLimiter:
             time.sleep(sleep_for)
 
 
-class NextDataMissing(RuntimeError):
+class PageRejected(RuntimeError):
+    """Ответ пришёл, но это не та страница: challenge, заглушка или 404.
+
+    Общий предок для проверок разных площадок — клиент ловит именно его
+    и повторяет запрос.
+    """
+
+
+class NextDataMissing(PageRejected):
     """На странице нет `__NEXT_DATA__` — обычно это challenge или 404."""
 
 
@@ -92,10 +99,15 @@ class HttpClient:
         proxy: str | None = None,
         respect_robots: bool = True,
         rotate_user_agent: bool = True,
+        html_guard: Callable[[str], object] | None = None,
     ) -> None:
         self.base_url = base_url
         self.max_retries = max_retries
         self.rotate_user_agent = rotate_user_agent
+        # Проверка «это вообще нужная страница, а не challenge». У каждой
+        # площадки свой признак, поэтому её задаёт вызывающий код: у OfferUp
+        # это наличие __NEXT_DATA__, у сайтов с обычной вёрсткой — свой маркер.
+        self._html_guard = html_guard
         self._limiter = _RateLimiter(delay)
         self._client = httpx.Client(
             headers=browser_headers(),
@@ -108,7 +120,6 @@ class HttpClient:
             if respect_robots and base_url
             else RobotsPolicy([])
         )
-        self._location: SearchLocation | None = None
         self.stats = {"requests": 0, "retries": 0, "blocked": 0}
         self._stats_lock = threading.Lock()
 
@@ -137,6 +148,15 @@ class HttpClient:
 
     def get_html(self, url: str) -> str:
         """Скачать HTML с ретраями. Бросает `Blocked`, если не вышло."""
+        return self.get_text(url)
+
+    def get_text(self, url: str, guard: bool = True) -> str:
+        """Скачать текст ответа с ретраями.
+
+        `guard=False` отключает проверку содержимого: она рассчитана на
+        страницы с объявлениями, а служебные файлы вроде карты сайта выглядят
+        иначе и до неё доходить не должны.
+        """
         self.robots.check(url)
 
         last_error: Exception | None = None
@@ -153,10 +173,10 @@ class HttpClient:
                     raise _Retryable(f"HTTP {response.status_code}")
                 response.raise_for_status()
                 html = response.text
-                # Страница без __NEXT_DATA__ — почти всегда challenge Cloudflare.
-                extract_next_data(html)
+                if guard and self._html_guard is not None:
+                    self._html_guard(html)
                 return html
-            except (_Retryable, NextDataMissing, httpx.HTTPError) as exc:
+            except (_Retryable, PageRejected, httpx.HTTPError) as exc:
                 last_error = exc
                 if attempt == self.max_retries:
                     break

@@ -21,7 +21,7 @@ from .filters import (
     parse_range,
     resolve_sales_field,
 )
-from .locations import LocationError, load_cities, resolve_targets
+from .locations import LocationError, resolve_targets
 from .net.robots import DisallowedByRobots
 from .scraper import ScrapeConfig, Scraper
 from .storage import ExportError, build_rows, export, open_cache
@@ -32,8 +32,8 @@ log = logging.getLogger("catparser")
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m catparser",
-        description="Парсер объявлений OfferUp: обход по категориям "
-        "и фильтр по числу продаж продавца.",
+        description="Парсер объявлений: обход по категориям выбранной площадки "
+        "и фильтры по продавцу.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Примеры:\n"
@@ -128,7 +128,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     filter_group.add_argument(
         "--max-listings", type=int,
-        help=f"максимум активных объявлений у продавца (точно до {MAX_EXACT_ACTIVE_LISTINGS})",
+        help="максимум активных объявлений у продавца "
+        f"(на OfferUp точно до {MAX_EXACT_ACTIVE_LISTINGS})",
     )
     filter_group.add_argument(
         "--max-reviews", type=int, help="максимум отзывов у продавца"
@@ -233,20 +234,35 @@ def cmd_categories(args: argparse.Namespace) -> int:
 
 
 def cmd_cities(args: argparse.Namespace) -> int:
-    locations = load_cities(args.cities_file)
+    # Список точек задаёт площадка: у сайтов без географической привязки
+    # она одна на всю выдачу.
+    with create_platform(args.platform, delay=0.5, respect_robots=False) as platform:
+        locations = platform.locations()
     for location in locations:
         print(f"{location.zip_code:>6}  {location.city}, {location.state}")
-    print(f"\nвсего городов: {len(locations)}")
+    print(f"\nвсего точек поиска: {len(locations)}")
     return 0
 
 
 def cmd_scrape(args: argparse.Namespace) -> int:
+    # Площадку поднимаем до разбора географии: список точек задаёт она.
+    platform = create_platform(
+        args.platform,
+        delay=args.delay,
+        proxy=args.proxy,
+        respect_robots=not args.ignore_robots,
+    )
     locations = resolve_targets(
-        args.zip_code, args.cities_file, args.city, args.limit_cities
+        args.zip_code,
+        args.cities_file,
+        args.city,
+        args.limit_cities,
+        pool=platform.locations(),
+        finder=platform.find_location,
     )
     listing_filter = build_filter(args)
 
-    print(f"города:   {', '.join(location.label for location in locations)}")
+    print(f"область:  {', '.join(location.label for location in locations)}")
     print(f"фильтр:   {listing_filter.describe()}")
     print(f"страниц:  до {args.max_pages} на категорию\n")
 
@@ -268,12 +284,7 @@ def cmd_scrape(args: argparse.Namespace) -> int:
     def progress(label: str, current: int, total: int) -> None:
         print(f"  {label}: {current}/{total}", flush=True)
 
-    with create_platform(
-        args.platform,
-        delay=args.delay,
-        proxy=args.proxy,
-        respect_robots=not args.ignore_robots,
-    ) as platform, open_cache(args.database_url, args.db) as database:
+    with platform, open_cache(args.database_url, args.db) as database:
         scraper = Scraper(platform, database, config, progress=progress)
         listings = scraper.run()
 
@@ -291,7 +302,7 @@ def cmd_scrape(args: argparse.Namespace) -> int:
     print(f"без продавца:       {stats.no_seller}")
     print(f"ошибок:             {stats.failed}")
     print(f"прошло фильтр:      {stats.matched}")
-    print(f"городов пройдено:   {stats.cities_visited}")
+    print(f"точек пройдено:     {stats.cities_visited}")
     print(
         f"HTTP-запросов:      {platform.stats['requests']} "
         f"(повторов: {platform.stats['retries']})"

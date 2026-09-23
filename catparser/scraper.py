@@ -26,8 +26,7 @@ from typing import Callable, Iterator
 
 from .filters import ListingFilter, to_date
 from .models import Listing, SearchLocation
-from .platforms import Platform
-from .platforms.offerup.listing import ListingParseError
+from .platforms import ListingParseError, Platform
 from .net.client import Blocked
 from .storage import Database
 from .taxonomy import Category, Taxonomy, expand
@@ -118,6 +117,8 @@ class Scraper:
         # Ленты (категория, город), которые уже отдали пустую страницу:
         # дальше в них смотреть незачем.
         self._exhausted: set[tuple[str, str]] = set()
+        # Можно ли обрывать ленту, наткнувшись на череду старых объявлений.
+        self.date_ordered = platform.feed_sorted_by_date
         # Счётчики инкрементируются из воркеров, поэтому под локом.
         self._stats_lock = threading.Lock()
         self._stop = threading.Event()
@@ -257,8 +258,10 @@ class Scraper:
                     break
 
                 # Свежих не встретилось, а старых уже много — дальше в этой ленте
-                # только ещё более старые объявления.
-                if fresh == 0 and stale >= STALE_STREAK:
+                # только ещё более старые объявления. Работает лишь там, где
+                # лента отсортирована по дате: иначе за «старым» участком
+                # вполне может идти свежее объявление.
+                if self.date_ordered and fresh == 0 and stale >= STALE_STREAK:
                     if feed_key:
                         self._exhausted.add(feed_key)
                     break
@@ -271,7 +274,7 @@ class Scraper:
                     break
             else:
                 # Страница дочитана до конца и ни одного свежего — лента исчерпана.
-                if feed_key and fresh == 0 and stale:
+                if self.date_ordered and feed_key and fresh == 0 and stale:
                     self._exhausted.add(feed_key)
         finally:
             # Квота на город набрана — не дочитываем остаток страницы.
@@ -287,8 +290,11 @@ class Scraper:
             return None, False
 
         listing: Listing | None = None
-        if self.config.use_cache and self.db.has_listing(listing_id, self.config.cache_hours):
-            listing = next(iter(self.db.iter_listings([listing_id])), None)
+        key = self.platform.key
+        if self.config.use_cache and self.db.has_listing(
+            listing_id, self.config.cache_hours, platform=key
+        ):
+            listing = next(iter(self.db.iter_listings([listing_id], platform=key)), None)
             if listing is not None:
                 with self._stats_lock:
                     self.stats.from_cache += 1
@@ -330,7 +336,9 @@ class Scraper:
             return None
 
         if self.config.use_cache:
-            cached = self.db.get_seller(seller.seller_id, self.config.cache_hours)
+            cached = self.db.get_seller(
+                seller.seller_id, self.config.cache_hours, platform=self.platform.key
+            )
             if cached is not None:
                 return cached
 

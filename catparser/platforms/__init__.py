@@ -9,12 +9,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import Platform
+from ..models import SearchLocation
+from .base import ListingParseError, Platform
+from .equirodi.platform import Equirodi
 from .offerup.platform import OfferUp
 
-#: Ключ площадки -> класс.
+#: Ключ площадки -> класс. Порядок задаёт порядок кнопок в боте.
 REGISTRY: dict[str, type[Platform]] = {
     OfferUp.key: OfferUp,
+    Equirodi.key: Equirodi,
 }
 
 
@@ -41,4 +44,54 @@ def default_key() -> str:
     return next(iter(REGISTRY))
 
 
-__all__ = ["Platform", "REGISTRY", "UnknownPlatform", "create", "titles", "default_key"]
+def listing_url(key: str, listing_id: str) -> str:
+    """Адрес объявления на нужной площадке — для карточек и выгрузок."""
+    platform = REGISTRY.get(key)
+    return platform.listing_url(listing_id) if platform else ""
+
+
+def seller_url(key: str, seller_id: str) -> str:
+    """Адрес профиля продавца; пусто, если площадка его не показывает."""
+    platform = REGISTRY.get(key)
+    return platform.seller_url(seller_id) if platform else ""
+
+
+def locations(key: str) -> list[SearchLocation]:
+    """Точки поиска площадки — без создания сетевого клиента."""
+    platform = REGISTRY.get(key)
+    return platform.locations() if platform else []
+
+
+def find_location(key: str, query: str) -> SearchLocation:
+    """Точка поиска по ZIP-коду или названию, в терминах площадки."""
+    platform = REGISTRY[key]
+    return platform.find_location(query)
+
+
+def currency(key: str) -> str:
+    """Символ валюты площадки."""
+    platform = REGISTRY.get(key)
+    return platform.currency if platform else "$"
+
+
+def supported_filters(key: str) -> frozenset[str]:
+    """Шаги мастера, которые поддерживает площадка."""
+    platform = REGISTRY.get(key)
+    return platform.supported_filters if platform else frozenset()
+
+
+__all__ = [
+    "ListingParseError",
+    "Platform",
+    "REGISTRY",
+    "UnknownPlatform",
+    "create",
+    "titles",
+    "default_key",
+    "listing_url",
+    "seller_url",
+    "supported_filters",
+    "currency",
+    "locations",
+    "find_location",
+]

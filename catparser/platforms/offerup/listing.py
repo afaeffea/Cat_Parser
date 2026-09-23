@@ -19,8 +19,7 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://offerup.com"
 
 
-class ListingParseError(RuntimeError):
-    """На странице нет объявления — снято с публикации или изменилась схема."""
+from ..base import ListingParseError  # noqa: E402  (общий для всех площадок)
 
 
 def _to_float(value: Any) -> float | None:
