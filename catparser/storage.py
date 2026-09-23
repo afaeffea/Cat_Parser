@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS listings (
     post_date        TEXT,
     state            TEXT,
     location_name    TEXT,
+    country          TEXT,
     latitude         REAL,
     longitude        REAL,
     shipping_enabled INTEGER NOT NULL DEFAULT 0,
@@ -143,12 +144,14 @@ MIGRATIONS = {
     "listings": {
         "platform": "TEXT NOT NULL DEFAULT 'offerup'",
         "source_url": "TEXT",
+        "country": "TEXT",
     },
 }
 
 LISTING_COLUMNS = (
     "listing_id", "title", "price", "original_price", "condition", "category_id",
-    "category_path", "description", "post_date", "state", "location_name", "latitude",
+    "category_path", "description", "post_date", "state", "location_name", "country",
+    "latitude",
     "longitude", "shipping_enabled", "local_pickup", "photo_url", "photo_count",
     "seller_id", "source_city", "platform", "source_url", "scraped_at",
 )
@@ -228,6 +231,7 @@ def _listing_from_row(row: Any) -> Listing:
         post_date=row["post_date"],
         state=row["state"],
         location_name=row["location_name"],
+        country=row["country"],
         latitude=row["latitude"],
         longitude=row["longitude"],
         shipping_enabled=bool(row["shipping_enabled"]),
@@ -329,7 +333,8 @@ class Database:
         values = [
             listing.listing_id, listing.title, listing.price, listing.original_price,
             listing.condition, listing.category_id, listing.category_path, listing.description,
-            listing.post_date, listing.state, listing.location_name, listing.latitude,
+            listing.post_date, listing.state, listing.location_name, listing.country,
+            listing.latitude,
             listing.longitude, int(listing.shipping_enabled), int(listing.local_pickup),
             listing.photo_url, listing.photo_count,
             listing.seller.seller_id if listing.seller else None,
@@ -613,6 +618,7 @@ CREATE TABLE IF NOT EXISTS listings (
     post_date        TEXT,
     state            TEXT,
     location_name    TEXT,
+    country          TEXT,
     latitude         DOUBLE PRECISION,
     longitude        DOUBLE PRECISION,
     shipping_enabled BOOLEAN NOT NULL DEFAULT FALSE,
@@ -643,6 +649,7 @@ CREATE TABLE IF NOT EXISTS crawl_state (
 ALTER TABLE sellers  ADD COLUMN IF NOT EXISTS platform   TEXT NOT NULL DEFAULT 'offerup';
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS platform   TEXT NOT NULL DEFAULT 'offerup';
 ALTER TABLE listings ADD COLUMN IF NOT EXISTS source_url TEXT;
+ALTER TABLE listings ADD COLUMN IF NOT EXISTS country    TEXT;
 """
 
 
@@ -726,7 +733,7 @@ class PostgresDatabase:
             listing.listing_id, listing.title, listing.price, listing.original_price,
             listing.condition, listing.category_id, listing.category_path,
             listing.description, listing.post_date, listing.state, listing.location_name,
-            listing.latitude, listing.longitude, bool(listing.shipping_enabled),
+            listing.country, listing.latitude, listing.longitude, bool(listing.shipping_enabled),
             bool(listing.local_pickup), listing.photo_url, listing.photo_count,
             listing.seller.seller_id if listing.seller else None,
             listing.source_city, listing.platform, listing.source_url,

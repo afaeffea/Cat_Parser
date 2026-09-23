@@ -64,6 +64,8 @@ class Listing:
     post_date: str | None = None
     state: str | None = None
     location_name: str | None = None
+    # Страна объявления, как её пишет площадка («France», «Belgique»).
+    country: str | None = None
     latitude: float | None = None
     longitude: float | None = None
     shipping_enabled: bool = False
@@ -150,6 +152,7 @@ EXPORT_COLUMNS = [
     "category_path",
     "post_date",
     "location_name",
+    "country",
     "latitude",
     "longitude",
     "shipping_enabled",
@@ -193,6 +196,7 @@ def listing_to_row(listing: Listing, passed_filter: bool) -> dict[str, Any]:
         "category_path": listing.category_path,
         "post_date": listing.post_date,
         "location_name": listing.location_name,
+        "country": listing.country,
         "latitude": listing.latitude,
         "longitude": listing.longitude,
         "shipping_enabled": listing.shipping_enabled,

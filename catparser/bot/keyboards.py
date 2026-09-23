@@ -19,6 +19,7 @@ from .labels import (
     category_button,
 )
 from .state import (
+    COUNTRY_LABELS,
     MAX_LISTINGS_LIMIT,
     FilterState,
     format_date,
@@ -66,6 +67,17 @@ def categories_keyboard(state: FilterState) -> InlineKeyboardMarkup:
     builder.button(text=BACK, callback_data="nav:back")
     builder.adjust(*([2] * (len(order) // 2)), *([1] if len(order) % 2 else []), 1, 1, 1)
     return builder.as_markup()
+
+
+def country_keyboard(state: FilterState) -> InlineKeyboardMarkup:
+    """Страна объявления. Выбранная помечается галочкой."""
+    builder = InlineKeyboardBuilder()
+    for value, label in COUNTRY_LABELS.items():
+        mark = "✅ " if state.country == value else ""
+        builder.button(text=f"{mark}{label}", callback_data=f"cnt:{value}")
+    mark = "" if state.country else "✅ "
+    builder.button(text=f"{mark}{NO_FILTER}", callback_data="cnt:none")
+    return _with_back(builder, 2, 2, 1, 1)
 
 
 def sales_keyboard() -> InlineKeyboardMarkup:
@@ -280,13 +292,11 @@ def mode_keyboard(presets: int) -> InlineKeyboardMarkup:
 CITIES_PER_PAGE = 20
 
 
-def cities_keyboard(
-    cities: list, current: str, page: int = 0, with_presets: bool = False
-) -> InlineKeyboardMarkup:
+def cities_keyboard(cities: list, current: str, page: int = 0) -> InlineKeyboardMarkup:
     """Выбор города поиска: «вся страна» плюс постраничный список.
 
-    `with_presets` — показать вход в пресеты. Нужен в мастере и не нужен,
-    когда тот же экран открыт из настроек ради смены области.
+    Входа в пресеты здесь нет: он есть на экране выбора площадки
+    («📂 Поиск по пресету»), и дублировать его на каждом шаге незачем.
     """
     builder = InlineKeyboardBuilder()
     total_pages = max(1, (len(cities) + CITIES_PER_PAGE - 1) // CITIES_PER_PAGE)
@@ -298,8 +308,6 @@ def cities_keyboard(
         label = cities[0].city if cities else "Вся выдача"
         builder.button(text=f"✅ {label}", callback_data="city:all")
         builder.button(text="✅ Подтвердить выбор", callback_data="city:done")
-        if with_presets:
-            builder.button(text="📂 Загрузить пресет", callback_data="mode:preset")
         builder.button(text=BACK, callback_data="nav:back")
         return _rows(builder, 1)
 
@@ -326,13 +334,9 @@ def cities_keyboard(
     # Выбор города сам по себе шаг не завершает — как и на экране категорий,
     # переход дальше только по явному подтверждению.
     builder.button(text="✅ Подтвердить выбор", callback_data="city:done")
-    extra: list[int] = []
-    if with_presets:
-        builder.button(text="📂 Загрузить пресет", callback_data="mode:preset")
-        extra = [1]
     builder.button(text=BACK, callback_data="nav:back")
 
-    builder.adjust(1, *([2] * ((len(chunk) + 1) // 2)), *nav, 1, *extra, 1)
+    builder.adjust(1, *([2] * ((len(chunk) + 1) // 2)), *nav, 1, 1)
     return builder.as_markup()
 
 
@@ -340,6 +344,7 @@ def cities_keyboard(
 
 STEP_PROMPTS = {
     "city": "🌎 Где искать? Вся страна или конкретный город:",
+    "country": "🌍 В какой стране искать?",
     "categories": "🛍️ Выберите категории:",
     "sales": "👥 Выберите диапазон продаж продавца:",
     "shipping": "📦 Выберите доставку:",
@@ -373,14 +378,13 @@ def keyboard_for(
     state: FilterState,
     scope: str = "",
     page: int = 0,
-    with_presets: bool = False,
 ) -> InlineKeyboardMarkup:
     if step == "city":
         from ..platforms import locations as platform_locations
 
-        return cities_keyboard(
-            platform_locations(state.platform), scope, page, with_presets
-        )
+        return cities_keyboard(platform_locations(state.platform), scope, page)
+    if step == "country":
+        return country_keyboard(state)
     if step == "categories":
         return categories_keyboard(state)
     if step == "sales":

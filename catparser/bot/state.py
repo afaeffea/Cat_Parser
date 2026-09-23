@@ -14,6 +14,8 @@ from .labels import category_line, category_order
 # вся остальная выдача.
 STEPS = (
     "city",
+    # Страна: имеет смысл там, где площадка охватывает несколько стран.
+    "country",
     "categories",
     "sales",
     "shipping",
@@ -41,6 +43,17 @@ def steps_for(platform: str) -> tuple[str, ...]:
         return STEPS
     return tuple(step for step in STEPS if step in allowed)
 
+
+# Страны, которые встречаются в объявлениях equirodi. Ключ — то, как страну
+# пишет сам сайт, значение — подпись в боте. Список фиксированный: узнать его
+# заранее неоткуда, страна видна только на странице объявления.
+COUNTRY_LABELS: dict[str, str] = {
+    "France": "🇫🇷 Франция",
+    "Belgique": "🇧🇪 Бельгия",
+    "Suisse": "🇨🇭 Швейцария",
+    "Canada": "🇨🇦 Канада",
+    "Luxembourg": "🇱🇺 Люксембург",
+}
 
 # Сколько последних дней предлагать кнопками на шаге «дата публикации».
 PUBLISHED_DAYS = 5
@@ -81,6 +94,8 @@ class FilterState:
 
     # Ключ площадки из реестра `platforms`, не подпись.
     platform: str = "offerup"
+    # Страна объявления в терминах площадки («France»); None — без фильтра.
+    country: str | None = None
     categories: list[str] = field(default_factory=list)
     sales: str = "0-1"
     shipping_only: bool = False
@@ -100,6 +115,7 @@ class FilterState:
     def to_dict(self) -> dict[str, Any]:
         return {
             "platform": self.platform,
+            "country": self.country,
             "categories": list(self.categories),
             "sales": self.sales,
             "shipping_only": self.shipping_only,
@@ -173,6 +189,7 @@ class FilterState:
             max_active_listings=self.max_active_listings,
             max_reviews=self.max_reviews,
             exclude_business=self.only_private,
+            country=self.country,
         )
 
     # -- вывод ---------------------------------------------------------------
@@ -185,6 +202,14 @@ class FilterState:
         """
         if step == "city":
             return ["🌎 Область поиска:", f"┗ {scope_title}"] if scope_title else []
+
+        if step == "country":
+            return [
+                "🌍 Страна:",
+                f"┗ {COUNTRY_LABELS.get(self.country, self.country)}"
+                if self.country
+                else "┗ 🔴Без фильтра",
+            ]
 
         if step == "categories":
             head = ["🛍️ Категория:"]

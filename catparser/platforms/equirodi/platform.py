@@ -86,7 +86,7 @@ class Equirodi(Platform):
     # хуже отсутствующего.
     supported_filters: ClassVar[frozenset[str]] = frozenset(
         {
-            "city", "categories", "listings", "seller_type",
+            "city", "country", "categories", "listings", "seller_type",
             "published", "limit", "preset",
         }
     )

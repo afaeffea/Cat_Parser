@@ -206,9 +206,7 @@ async def show_step(message: Message, fsm: FSMContext, step: str, new: bool = Fa
     await fsm.set_state(Wizard.choosing)
 
     title = scope_title(scope, state.platform)
-    markup = keyboard_for(
-        step, state, scope, scope_page(scope, state.platform), with_presets=True
-    )
+    markup = keyboard_for(step, state, scope, scope_page(scope, state.platform))
     # Над вопросом показываем уже сделанный выбор — видно, что нажал до этого.
     done = state.progress(step, title)
     text = f"{done}\n\n{STEP_PROMPTS[step]}" if done else STEP_PROMPTS[step]
@@ -493,6 +491,16 @@ async def on_shipping(callback: CallbackQuery, state: FSMContext) -> None:
     filters.shipping_only = callback.data.endswith("yes")
     await save_state(state, filters)
     await advance(callback.message, state, "shipping")
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cnt:"))
+async def on_country(callback: CallbackQuery, state: FSMContext) -> None:
+    value = callback.data.split(":", 1)[1]
+    filters = await get_state(state)
+    filters.country = None if value == "none" else value
+    await save_state(state, filters)
+    await advance(callback.message, state, "country")
     await callback.answer()
 
 

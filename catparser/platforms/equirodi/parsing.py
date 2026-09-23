@@ -119,19 +119,30 @@ def parse_french_date(day: str, month: str, year: str) -> str | None:
     return moment.isoformat()
 
 
-def parse_seller_location(raw: str) -> tuple[str | None, str | None]:
-    """Строку адреса -> (человекочитаемая локация, департамент).
+def parse_seller_location(raw: str) -> tuple[str | None, str | None, str | None]:
+    """Строку адреса -> (локация целиком, департамент, страна).
 
-    Департамент нужен отдельно: по нему работает выбор области поиска.
+    «71430 Saint Aubin en Charollais - France (Saône-et-Loire)»
+      -> (вся строка, «Saône-et-Loire», «France»)
+
+    Страна нужна для фильтра по стране, департамент — для карточки. Департамент
+    сайт печатает в скобках не всегда, страна же стоит после последнего « - »,
+    поэтому режем именно по нему: в названиях городов дефисы встречаются часто
+    («Brienne-le-Château»), но без пробелов вокруг.
     """
     text = re.sub(r"\s+", " ", raw).strip()
     if not text:
-        return None, None
+        return None, None, None
+
+    body = text.split("(")[0].strip()
+    parts = [part.strip() for part in body.split(" - ") if part.strip()]
+    country = parts[-1] if len(parts) > 1 else None
+
     match = LOCATION_RE.match(text)
-    if match is None:
-        return text, None
-    _zip_code, _city, _country, department = match.groups()
-    return text, (department.strip() if department else None)
+    department = None
+    if match is not None:
+        department = (match.group(4) or "").strip() or None
+    return text, department, country
 
 
 def _parse_seller(tree: HTMLParser) -> Seller | None:
@@ -166,7 +177,7 @@ def _parse_seller(tree: HTMLParser) -> Seller | None:
         elif "-" in line or re.match(r"^\d{4,5}\b", line):
             location_raw = line
 
-    location, _department = parse_seller_location(location_raw)
+    location, _department, _country = parse_seller_location(location_raw)
     avatar = block.css_first("img")
     avatar_url = (avatar.attributes.get("src") or "") if avatar is not None else ""
     if avatar_url.startswith("/"):
@@ -239,7 +250,9 @@ def parse_listing(html: str, url: str) -> Listing:
 
     seller = _parse_seller(tree)
     photo_url, photo_count = _parse_photos(tree, listing_id)
-    _location, department = parse_seller_location(seller.location or "" if seller else "")
+    _location, department, country = parse_seller_location(
+        seller.location or "" if seller else ""
+    )
 
     return Listing(
         listing_id=listing_id,
@@ -249,6 +262,7 @@ def parse_listing(html: str, url: str) -> Listing:
         post_date=post_date,
         location_name=seller.location if seller else None,
         state=department,
+        country=country,
         photo_url=photo_url,
         photo_count=photo_count,
         seller=seller,
