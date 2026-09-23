@@ -79,7 +79,11 @@ def country_keyboard(state: FilterState) -> InlineKeyboardMarkup:
     # по смыслу, а не «Без фильтра»: выбор всё-таки географический.
     mark = "" if state.country else "✅ "
     builder.button(text=f"{mark}🌍 Все страны сайта", callback_data="cnt:none")
-    return _with_back(builder, 2, 2, 1, 1)
+    # Страны по две в ряд, нечётная остаётся одна; «все страны» и «назад»
+    # отдельными строками. Считаем от длины списка, чтобы он мог меняться.
+    total = len(COUNTRY_LABELS)
+    rows = [2] * (total // 2) + ([1] if total % 2 else [])
+    return _with_back(builder, *rows, 1)
 
 
 def sales_keyboard() -> InlineKeyboardMarkup:
