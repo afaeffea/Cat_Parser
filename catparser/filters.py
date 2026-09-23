@@ -151,32 +151,49 @@ class ListingFilter:
             return None
         return getattr(listing.seller, self.sales_field, None)
 
+    @property
+    def has_seller_conditions(self) -> bool:
+        """Задано ли хоть одно условие по продавцу."""
+        return bool(
+            self.exclude_business
+            or not self.sales.is_open
+            or self.max_reviews is not None
+            or self.max_active_listings is not None
+            or self.registered_from is not None
+        )
+
     def matches(self, listing: Listing) -> bool:
         seller = listing.seller
         if seller is None:
-            return False  # без продавца условия по продавцу проверить нечем
+            # Продавца-человека может не быть вовсе: в разделах-магазинах
+            # equirodi товар продаёт сама площадка. Условия по продавцу такому
+            # объявлению не применить, поэтому при любом из них отсеиваем;
+            # если же спрашивали только цену, дату или страну — проверяем их.
+            if self.has_seller_conditions:
+                return False
+        else:
+            if self.exclude_business and seller.is_business:
+                return False
+            if not self.sales.contains(self.seller_metric(listing)):
+                return False
+            if self.max_reviews is not None and seller.reviews_count > self.max_reviews:
+                return False
 
-        if self.exclude_business and seller.is_business:
-            return False
-        if not self.sales.contains(self.seller_metric(listing)):
-            return False
+            if self.max_active_listings is not None:
+                if seller.active_listings > self.max_active_listings:
+                    return False
+                # Неточное значение — это нижняя граница ("12 и больше"),
+                # подтвердить соответствие лимиту нечем, поэтому не пропускаем.
+                if not seller.active_listings_exact:
+                    return False
+
+            if self.registered_from is not None:
+                joined = to_date(seller.joined)
+                if joined is None or joined < self.registered_from:
+                    return False
+
         if not self.price.is_open and not self.price.contains(listing.price):
             return False
-        if self.max_reviews is not None and seller.reviews_count > self.max_reviews:
-            return False
-
-        if self.max_active_listings is not None:
-            if seller.active_listings > self.max_active_listings:
-                return False
-            # Неточное значение — это нижняя граница ("12 и больше"), подтвердить
-            # соответствие лимиту нечем, поэтому такого продавца не пропускаем.
-            if not seller.active_listings_exact:
-                return False
-
-        if self.registered_from is not None:
-            joined = to_date(seller.joined)
-            if joined is None or joined < self.registered_from:
-                return False
 
         if self.published_from is not None:
             posted = to_date(listing.post_date)

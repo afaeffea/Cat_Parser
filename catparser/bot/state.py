@@ -195,15 +195,24 @@ class FilterState:
         return None if self.newest_first else self.limit
 
     def to_filter(self) -> ListingFilter:
+        """Собрать фильтр парсера из выбранного в мастере.
+
+        Условие попадает в фильтр, только если соответствующий шаг у площадки
+        есть. Иначе значение по умолчанию (например, продажи «0-1») молча
+        отсеивало бы выдачу по метрике, которой на сайте нет вовсе.
+        """
+        steps = set(self.steps)
         return ListingFilter(
-            sales=self.sales_range,
+            sales=self.sales_range if "sales" in steps else Range(),
             sales_field="items_sold",
-            registered_from=self.registered_from,
-            published_from=self.published_date,
-            max_active_listings=self.max_active_listings,
-            max_reviews=self.max_reviews,
-            exclude_business=self.only_private,
-            country=self.country,
+            registered_from=self.registered_from if "registered" in steps else None,
+            published_from=self.published_date if "published" in steps else None,
+            max_active_listings=(
+                self.max_active_listings if "listings" in steps else None
+            ),
+            max_reviews=self.max_reviews if "reviews" in steps else None,
+            exclude_business=self.only_private if "seller_type" in steps else False,
+            country=self.country if "country" in steps else None,
         )
 
     # -- вывод ---------------------------------------------------------------

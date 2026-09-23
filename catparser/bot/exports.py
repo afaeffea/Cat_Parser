@@ -13,8 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..models import Listing
+from ..platforms import currency
 
-CURRENCY = "$"
 
 JSON_NAME = "atom_insert.json"
 LINKS_NAME = "ads_links.txt"
@@ -23,8 +23,8 @@ MAILS_NAME = "mails.txt"
 # Почты не настоящие — они собраны из имени продавца. Предупреждение уходит
 # и в подпись к файлам, и внутрь самого mails.txt.
 MAILS_WARNING = (
-    "⚠️ Почты НЕ взяты с сайта. OfferUp почту продавца не публикует — "
-    "это догадка из имени продавца плюс @gmail.com. "
+    "⚠️ Почты НЕ взяты с сайта. Ни одна из площадок почту продавца "
+    "не публикует — это догадка из имени продавца плюс @gmail.com. "
     "Часть ящиков не существует, часть принадлежит посторонним людям."
 )
 
@@ -76,7 +76,8 @@ def to_record(listing: Listing, views: int = 0, tz_offset_hours: float = 0.0) ->
     return {
         "title": listing.title or "",
         "price": _fmt_price(listing.price),
-        "currency": CURRENCY,
+        # Валюта у каждой площадки своя: у OfferUp доллар, у equirodi евро.
+        "currency": currency(listing.platform),
         "adLink": listing.url,
         "description": listing.description or None,
         "country": listing.location_name or "",
