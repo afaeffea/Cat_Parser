@@ -221,6 +221,6 @@ class Equirodi(Platform):
         listing.source_url = url
         return listing
 
-    def fetch_seller(self, seller_id: str) -> Seller | None:
+    def fetch_seller(self, seller_id: str, known: Seller | None = None) -> Seller | None:
         """Профиль продавца запрещён robots.txt — данных сверх объявления нет."""
         return None

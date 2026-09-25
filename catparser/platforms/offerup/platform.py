@@ -150,5 +150,7 @@ class OfferUp(Platform):
     def fetch_listing(self, listing_id: str) -> Listing:
         return fetch_listing(self.client, listing_id)
 
-    def fetch_seller(self, seller_id: str) -> Seller | None:
+    def fetch_seller(self, seller_id: str, known: Seller | None = None) -> Seller | None:
+        # Профиль OfferUp самодостаточен — заготовка со страницы товара
+        # ничего к нему не добавляет.
         return fetch_seller(self.client, seller_id)

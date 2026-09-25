@@ -12,12 +12,14 @@ from typing import Any
 from ..models import SearchLocation
 from .base import ListingParseError, Platform
 from .equirodi.platform import Equirodi
+from .laendleanzeiger.platform import Laendleanzeiger
 from .offerup.platform import OfferUp
 
 #: Ключ площадки -> класс. Порядок задаёт порядок кнопок в боте.
 REGISTRY: dict[str, type[Platform]] = {
     OfferUp.key: OfferUp,
     Equirodi.key: Equirodi,
+    Laendleanzeiger.key: Laendleanzeiger,
 }
 
 

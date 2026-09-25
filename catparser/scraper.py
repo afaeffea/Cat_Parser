@@ -347,7 +347,7 @@ class Scraper:
             return seller
 
         try:
-            recovered = self.platform.fetch_seller(seller.seller_id)
+            recovered = self.platform.fetch_seller(seller.seller_id, known=seller)
         except Blocked as exc:
             log.debug("профиль %s недоступен: %s", seller.seller_id, exc)
             return seller

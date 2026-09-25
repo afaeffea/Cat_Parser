@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..platforms.equirodi.categories import SECTIONS as EQUIRODI_SECTIONS
+from ..platforms.laendleanzeiger.categories import SECTIONS as LAENDLE_SECTIONS
 
 # cid корневой категории OfferUp -> (эмодзи, русское название).
 # Порядок совпадает с порядком кнопок в боте и с нумерацией категорий на сайте.
@@ -30,6 +31,7 @@ CATEGORY_ORDER = list(CATEGORY_LABELS)
 CATEGORIES_BY_PLATFORM: dict[str, dict[str, tuple[str, str]]] = {
     "offerup": CATEGORY_LABELS,
     "equirodi": EQUIRODI_SECTIONS,
+    "laendleanzeiger": LAENDLE_SECTIONS,
 }
 
 

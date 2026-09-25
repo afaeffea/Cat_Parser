@@ -11,7 +11,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import ClassVar
 
-from ..models import FeedTile, Listing, SearchLocation
+from ..models import FeedTile, Listing, SearchLocation, Seller
 from ..taxonomy import Taxonomy
 
 
@@ -114,6 +114,11 @@ class Platform(ABC):
     def fetch_listing(self, listing_id: str) -> Listing:
         """Полные данные объявления вместе с продавцом."""
 
-    def fetch_seller(self, seller_id: str):
-        """Запасной путь: профиль со страницы продавца. Может вернуть None."""
+    def fetch_seller(self, seller_id: str, known: "Seller | None" = None):
+        """Дочитать продавца с его страницы. Может вернуть None.
+
+        `known` — то, что удалось снять со страницы объявления. Площадка сама
+        решает, что с чем объединять: бывает, что профиль знает число
+        объявлений и дату регистрации, но не знает имени и типа аккаунта.
+        """
         return None
