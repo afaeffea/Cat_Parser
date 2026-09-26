@@ -29,7 +29,7 @@ from .models import Listing, SearchLocation
 from .platforms import ListingParseError, Platform
 from .net.client import Blocked
 from .storage import Database
-from .taxonomy import Category, Taxonomy, expand
+from .taxonomy import Category, CategoryError, Taxonomy, expand
 
 log = logging.getLogger(__name__)
 
@@ -151,7 +151,13 @@ class Scraper:
     # -- план обхода ---------------------------------------------------------
 
     def targets(self, taxonomy: Taxonomy) -> list[Category]:
-        """Развернуть запрошенные категории (с подкатегориями, если попросили)."""
+        """Развернуть запрошенные категории (с подкатегориями, если попросили).
+
+        Подкатегория выбранной категории отбрасывается: её объявления уже
+        приходят с родителем, и обходить её отдельно — значит гонять ту же
+        ленту дважды. Без этого «Все категории» у площадки с двумя уровнями
+        разворачивались в 57 лент вместо 11.
+        """
         result: list[Category] = []
         seen: set[str] = set()
         for key in self.config.categories:
@@ -160,7 +166,33 @@ class Scraper:
                 if category.id not in seen:
                     seen.add(category.id)
                     result.append(category)
-        return result
+
+        if self.config.subcategories:
+            # Расширение запрошено явно (`--subcategories`): подкатегории здесь
+            # и нужны — у OfferUp это способ обойти потолок в 50 страниц.
+            return result
+
+        chosen = {category.id for category in result}
+        return [
+            category
+            for category in result
+            if not self._has_chosen_ancestor(category, chosen, taxonomy)
+        ]
+
+    @staticmethod
+    def _has_chosen_ancestor(
+        category: Category, chosen: set[str], taxonomy: Taxonomy
+    ) -> bool:
+        """Есть ли среди выбранных категория, в которую эта уже входит."""
+        parent_id = category.parent_id
+        while parent_id:
+            if parent_id in chosen:
+                return True
+            try:
+                parent_id = taxonomy.get(parent_id).parent_id
+            except CategoryError:
+                return False
+        return False
 
     def _page_cap(self) -> int | None:
         """Сколько находок брать с одной страницы одного города.

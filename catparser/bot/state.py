@@ -170,10 +170,26 @@ class FilterState:
             # Держим порядок таким же, как на клавиатуре.
             self.categories.sort(key=order.index)
 
+    @property
+    def all_categories_selected(self) -> bool:
+        """Выбраны ли все разделы верхнего уровня.
+
+        Считается по верхнему уровню, а не по длине списка кнопок: подразделы
+        в «Все категории» не входят, иначе одна лента обходилась бы дважды.
+        """
+        tops = {cid for cid in self.category_ids if "/" not in cid}
+        return bool(tops) and tops <= set(self.categories)
+
     def select_all_categories(self) -> None:
-        """Переключатель «Все категории»: выбрать все либо снять всё."""
+        """Переключатель «Все категории»: выбрать все либо снять всё.
+
+        Выбираются только разделы верхнего уровня: подраздел уже входит
+        в свой раздел, и брать оба — значит обходить одну ленту дважды.
+        Признак подраздела — «/» в идентификаторе.
+        """
         order = self.category_ids
-        self.categories = [] if len(self.categories) == len(order) else list(order)
+        tops = [cid for cid in order if "/" not in cid]
+        self.categories = [] if set(self.categories) >= set(tops) else list(tops)
 
     # -- перевод в фильтр парсера --------------------------------------------
 
@@ -238,7 +254,7 @@ class FilterState:
             head = ["🛍️ Категория:"]
             if not self.categories:
                 return head + ["┗ не выбрана"]
-            if len(self.categories) == len(self.category_ids):
+            if self.all_categories_selected:
                 return head + ["┗ 👀Все категории"]
             return head + [
                 f"┗ {category_line(cid, self.platform)}" for cid in self.categories

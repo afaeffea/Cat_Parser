@@ -58,9 +58,12 @@ def categories_keyboard(state: FilterState) -> InlineKeyboardMarkup:
             text=category_button(cid, cid in state.categories, state.platform),
             callback_data=f"cat:{cid}",
         )
-    all_selected = len(state.categories) == len(order)
     builder.button(
-        text="👀 Снять все категории" if all_selected else "👀 Все категории",
+        text=(
+            "👀 Снять все категории"
+            if state.all_categories_selected
+            else "👀 Все категории"
+        ),
         callback_data="cat:all",
     )
     builder.button(text="✅ Подтвердить выбор", callback_data="cat:done")
