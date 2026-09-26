@@ -31,6 +31,15 @@ class Blocked(RuntimeError):
     """Сайт устойчиво отдаёт challenge/403 — продолжать бессмысленно."""
 
 
+class Gone(Blocked):
+    """Страницы нет и не будет: 404, 410 и прочие отказы без надежды.
+
+    Отдельный класс нужен, чтобы такие ответы **не повторялись**: объявление
+    сняли с публикации, и три попытки с паузами только жгут время и запросы.
+    Наследуется от `Blocked`, поэтому вызывающий код ловит её как и раньше.
+    """
+
+
 class _RateLimiter:
     """Общая на все потоки пауза между СТАРТАМИ запросов, с джиттером.
 
@@ -171,6 +180,11 @@ class HttpClient:
                     self.stats["requests"] += 1
                 if response.status_code in RETRY_STATUS:
                     raise _Retryable(f"HTTP {response.status_code}")
+                if 400 <= response.status_code < 500:
+                    # Остальные клиентские коды окончательны: 410 у снятого
+                    # объявления повтором не оживить. Выходим сразу, без пауз.
+                    log.debug("%s -> HTTP %d, не повторяем", url, response.status_code)
+                    raise Gone(f"{url}: HTTP {response.status_code}")
                 response.raise_for_status()
                 html = response.text
                 if guard and self._html_guard is not None:
