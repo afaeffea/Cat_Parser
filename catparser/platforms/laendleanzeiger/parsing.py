@@ -67,7 +67,10 @@ def check_ad_page(html: str) -> None:
     Играет ту же роль, что `__NEXT_DATA__` у OfferUp, — отличает нормальный
     ответ от заглушки, капчи или страницы «объявление снято».
     """
-    if "application/ld+json" not in html and "user-profile-name" not in html:
+    # Маркером служит аналитический блок: он есть у обеих вёрсток. Требовать
+    # schema.org или блок продавца нельзя — у объявлений в «Знакомствах» нет
+    # ни того, ни другого, и они уходили в три бессмысленных повтора.
+    if "adId" not in html and "user-profile-name" not in html:
         raise PageRejected("на странице нет блока объявления")
 
 
@@ -125,12 +128,18 @@ def parse_json_ld(html: str) -> dict[str, Any]:
 
 
 def parse_analytics(html: str) -> dict[str, str]:
-    """Пары из аналитического блока страницы."""
+    """Пары из аналитического блока страницы.
+
+    Значения приходят с HTML-сущностями (`K&#228;rnten`), поэтому
+    раскодируются здесь — иначе они утекли бы в карточку и в выгрузку.
+    """
     start = html.find("adReleaseDate")
+    if start < 0:
+        start = html.find("adId")
     if start < 0:
         return {}
     window = html[max(0, start - 1500) : start + 1500]
-    return {key: value for key, value in ANALYTICS_RE.findall(window)}
+    return {key: unescape(value) for key, value in ANALYTICS_RE.findall(window)}
 
 
 def parse_price(offers: Any) -> float | None:

@@ -14,6 +14,7 @@ import random
 import re
 import threading
 import time
+import urllib.parse
 from typing import Any, Callable
 
 import httpx
@@ -124,13 +125,33 @@ class HttpClient:
             follow_redirects=True,
             proxy=proxy,
         )
-        self.robots = (
-            RobotsPolicy.fetch(base_url, timeout=timeout)
-            if respect_robots and base_url
-            else RobotsPolicy([])
-        )
+        # robots.txt действует на свой хост, а площадка может увести на другой:
+        # laendleanzeiger держит раздел «Эротика» на erotik.<домен>. Поэтому
+        # правила кэшируются по источнику и докачиваются по мере надобности,
+        # а не берутся одни на всё от `base_url`.
+        self._respect_robots = respect_robots
+        self._timeout = timeout
+        self._policies: dict[str, RobotsPolicy] = {}
+        self._policy_lock = threading.Lock()
+        self.robots = self._policy_for(base_url) if base_url else RobotsPolicy([])
         self.stats = {"requests": 0, "retries": 0, "blocked": 0}
         self._stats_lock = threading.Lock()
+
+    def _policy_for(self, url: str) -> RobotsPolicy:
+        """Правила robots.txt для хоста этого адреса; качаются один раз."""
+        if not self._respect_robots:
+            return RobotsPolicy([])
+        parts = urllib.parse.urlsplit(url)
+        if not parts.scheme or not parts.netloc:
+            return RobotsPolicy([])
+        origin = f"{parts.scheme}://{parts.netloc}"
+        with self._policy_lock:
+            policy = self._policies.get(origin)
+            if policy is None:
+                policy = RobotsPolicy.fetch(origin, timeout=self._timeout)
+                self._policies[origin] = policy
+                log.debug("robots.txt загружен для %s", origin)
+            return policy
 
     # -- контекстный менеджер ------------------------------------------------
 
@@ -166,7 +187,7 @@ class HttpClient:
         страницы с объявлениями, а служебные файлы вроде карты сайта выглядят
         иначе и до неё доходить не должны.
         """
-        self.robots.check(url)
+        self._policy_for(url).check(url)
 
         last_error: Exception | None = None
         for attempt in range(1, self.max_retries + 1):
