@@ -65,8 +65,32 @@ def categories_keyboard(state: FilterState) -> InlineKeyboardMarkup:
     )
     builder.button(text="✅ Подтвердить выбор", callback_data="cat:done")
     builder.button(text=BACK, callback_data="nav:back")
-    builder.adjust(*([2] * (len(order) // 2)), *([1] if len(order) % 2 else []), 1, 1, 1)
+    builder.adjust(*_category_rows(order), 1, 1, 1)
     return builder.as_markup()
+
+
+def _category_rows(order: list[str]) -> list[int]:
+    """Размеры рядов для списка категорий.
+
+    У площадки с двумя уровнями идентификатор подраздела содержит «/».
+    Тогда раздел занимает ряд целиком, а его подразделы идут по два —
+    иначе родитель встаёт рядом с чужим потомком и вложенность не читается.
+    Плоский список (OfferUp, equirodi) раскладывается как раньше, по два.
+    """
+    if not any("/" in cid for cid in order):
+        return [2] * (len(order) // 2) + ([1] if len(order) % 2 else [])
+
+    rows: list[int] = []
+    children = 0
+    for cid in order:
+        if "/" in cid:
+            children += 1
+            continue
+        rows += [2] * (children // 2) + ([1] if children % 2 else [])
+        children = 0
+        rows.append(1)
+    rows += [2] * (children // 2) + ([1] if children % 2 else [])
+    return rows
 
 
 def country_keyboard(state: FilterState) -> InlineKeyboardMarkup:

@@ -37,8 +37,12 @@ from ..base import ListingParseError
 
 BASE_URL = "https://www.laendleanzeiger.at"
 
-# Адрес объявления: /anzeigen/<раздел>/<подраздел>/anzeige/<слаг>/<хеш>.html
-AD_URL_RE = re.compile(r"/anzeigen/([^/]+)/([^/]+)/anzeige/([^/]+)/([0-9a-z]+)\.html")
+# Адрес объявления: /anzeigen/<путь категорий>/anzeige/<слаг>/<хеш>.html
+#
+# Путь бывает любой глубины: у «Животных» это два сегмента, у «Авто и мото» —
+# до пяти (`auto-motorrad/automarkt/reifen-und-felgen/alufelgen`). Жёсткие два
+# сегмента отсекали почти всё: из 2805 объявлений раздела проходило шесть.
+AD_URL_RE = re.compile(r"/anzeigen/(.+?)/anzeige/([^/]+)/([0-9a-z]+)\.html")
 
 JSON_LD_RE = re.compile(
     r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', re.S
@@ -70,12 +74,19 @@ def check_ad_page(html: str) -> None:
 def listing_id_from_url(url: str) -> str | None:
     """Идентификатор объявления — хеш в конце адреса."""
     match = AD_URL_RE.search(url)
-    return match.group(4) if match else None
+    return match.group(3) if match else None
+
+
+def category_path(url: str) -> list[str]:
+    """Путь категорий объявления от раздела к самому узкому подразделу."""
+    match = AD_URL_RE.search(url)
+    return match.group(1).split("/") if match else []
 
 
 def category_from_url(url: str) -> str | None:
-    match = AD_URL_RE.search(url)
-    return match.group(1) if match else None
+    """Раздел верхнего уровня — им размечаются объявления в кэше."""
+    path = category_path(url)
+    return path[0] if path else None
 
 
 def parse_sitemap(xml: str) -> list[tuple[str, str, str]]:
@@ -86,11 +97,11 @@ def parse_sitemap(xml: str) -> list[tuple[str, str, str]]:
         match = AD_URL_RE.search(url)
         if match is None:
             continue
-        listing_id = match.group(4)
+        listing_id = match.group(3)
         if listing_id in seen:
             continue
         seen.add(listing_id)
-        result.append((listing_id, match.group(1), url))
+        result.append((listing_id, match.group(1).split("/")[0], url))
     return result
 
 
