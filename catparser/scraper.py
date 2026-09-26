@@ -337,11 +337,25 @@ class Scraper:
             return None, False
 
         passed = self.config.listing_filter.matches(listing)
+        if passed:
+            # Профиль продавца дочитываем только у прошедших фильтр: он нужен
+            # карточке, но не проверке. Когда условий по продавцу нет, это
+            # вдвое сокращает расход — у площадок, где профиль лежит отдельной
+            # страницей, каждое объявление иначе стоит двух запросов.
+            self._enrich_seller(listing)
         with self._stats_lock:
             self.stats.checked += 1
             if passed:
                 self.stats.matched += 1
         return listing, passed
+
+    def _enrich_seller(self, listing: Listing) -> None:
+        """Дочитать профиль продавца, если он ещё не полный."""
+        seller = listing.seller
+        if seller is None or seller.fetched_at:
+            return
+        listing.seller = self._resolve_seller(listing)
+        self.db.upsert_listing(listing)
 
     def _fetch_one(self, listing_id: str, location: SearchLocation) -> Listing | None:
         try:
@@ -353,7 +367,10 @@ class Scraper:
             return None
 
         listing.source_city = location.label
-        listing.seller = self._resolve_seller(listing)
+        # Полный профиль нужен сразу, только если по нему будут фильтровать.
+        # Иначе он дочитается уже после фильтра, у прошедших (`_enrich_seller`).
+        if self.config.listing_filter.has_seller_conditions:
+            listing.seller = self._resolve_seller(listing)
         with self._stats_lock:
             if listing.seller is None or not listing.seller.fetched_at:
                 self.stats.no_seller += 1
