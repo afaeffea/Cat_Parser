@@ -48,7 +48,7 @@ from ...models import FeedTile, Listing, SearchLocation, Seller
 from ...net.client import Blocked, HttpClient
 from ...taxonomy import Category, Taxonomy
 from ..base import ListingParseError, Platform
-from .categories import SITEMAP_NAMES, build_taxonomy, normalize, parent_of
+from .categories import SITEMAP_NAMES, build_taxonomy, normalize
 from .parsing import (
     BASE_URL,
     ProfileUnavailable,
@@ -195,17 +195,8 @@ class Laendleanzeiger(Platform):
     def feed_page(
         self, category: Category, page: int, condition: str | None = None
     ) -> list[FeedTile]:
-        """Срез карты объявлений. Пустой список — раздел кончился.
-
-        Карты бывают только по верхнему уровню, поэтому для подраздела
-        берётся карта его раздела и отбирается по адресу: подраздел стоит
-        в пути вторым сегментом, и лишних запросов это не стоит.
-        """
-        section = parent_of(category.id)
-        entries = self._feed(section)
-        if category.id != section:
-            needle = f"/anzeigen/{category.id}/"
-            entries = [item for item in entries if needle in item[2]]
+        """Срез карты объявлений раздела. Пустой список — раздел кончился."""
+        entries = self._feed(category.id)
         chunk = entries[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
         return [FeedTile(listing_id=listing_id) for listing_id, _, _ in chunk]
 

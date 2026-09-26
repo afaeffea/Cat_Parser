@@ -57,120 +57,30 @@ SITEMAP_NAMES: dict[str, str] = {
     "jobs-business": "Jobs - Business",
 }
 
-# «раздел/подраздел» -> русское название. Порядок внутри раздела — как на сайте.
-# Пометка «от фирм» соответствует немецкому `gewerblich`: такие подразделы сайт
-# отводит под коммерческие размещения.
-SUBSECTIONS: dict[str, str] = {
-    "haus-familie/bekleidung-accessoires": "Одежда и аксессуары",
-    "haus-familie/haushalt-moebel": "Мебель и быт",
-    "haus-familie/kinder-baby-spielzeug": "Детское и игрушки",
-    "haus-familie/handwerk-hausbau": "Стройка и ремонт",
-    "haus-familie/pflanzen-garten": "Растения и сад",
-
-    "hobby-freizeit/bucher-unterricht": "Книги и обучение",
-    "hobby-freizeit/konsolen-spiele": "Консоли и игры",
-    "hobby-freizeit/musik-equipment": "Музыкальное оборудование",
-    "hobby-freizeit/modellbau-hobby": "Моделизм и хобби",
-    "hobby-freizeit/sammlungen-seltenes": "Коллекции и редкости",
-    "hobby-freizeit/freizeit-unternehmungen": "Досуг и развлечения",
-    "hobby-freizeit/urlaub-reisen": "Отпуск и путешествия",
-
-    "bekanntschaften/partnerschaften-kontakte": "Знакомства и общение",
-    "bekanntschaften/erotik": "Эротика",
-
-    "alles-moegliche/biete-kostenlos": "Отдам даром",
-    "alles-moegliche/flohmaerkte-flohmarktartikel": "Блошиный рынок",
-    "alles-moegliche/alles-moegliche": "Разное",
-    "alles-moegliche/alles-moegliche-gewerblich": "Разное (от фирм)",
-    "alles-moegliche/restposten-gewerblich": "Остатки (от фирм)",
-    "alles-moegliche/veranstaltungen-gewerblich": "Мероприятия (от фирм)",
-    "alles-moegliche/geschaeftsbeziehungen-gewerblich": "Деловые связи (от фирм)",
-    "alles-moegliche/kapital-versicherungen-gewerblich": "Финансы и страхование (от фирм)",
-
-    "auto-motorrad/automarkt": "Автомобили",
-    "auto-motorrad/motorradmarkt": "Мотоциклы",
-
-    "sport-wellness/sport-fitness": "Спорт и фитнес",
-    "sport-wellness/wellness-gesundheit": "Здоровье и уход",
-
-    "elektronik/computer": "Компьютеры",
-    "elektronik/handy-telefon": "Телефоны",
-    "elektronik/hifi-audio-tv-video-foto": "Аудио, ТВ и фото",
-
-    "tiermarkt/zubehoer-fuer-haustiere": "Товары для питомцев",
-    "tiermarkt/zubehoer-reit-pferdesport": "Конный инвентарь",
-    "tiermarkt/tierschutzvereine-heime": "Приюты",
-    "tiermarkt/pferdeboxen-stellplaetze": "Денники и постой",
-    "tiermarkt/tierbetreuung": "Передержка",
-    "tiermarkt/reitbeteiligungen": "Совместное содержание лошади",
-    "tiermarkt/tierfutter": "Корм для животных",
-    "tiermarkt/entlaufen-entflogen": "Потерялись и нашлись",
-
-    "immobilienmarkt/kaufobjekte": "Продажа",
-    "immobilienmarkt/mietobjekte": "Аренда",
-
-    "landwirtschaft/traktoren": "Тракторы",
-    "landwirtschaft/landmaschinen-zubehoer": "Сельхозмашины",
-    "landwirtschaft/landwirtschaftliche-werkzeuge": "Сельхозинструмент",
-    "landwirtschaft/landwirtschaftliches-zubehoer": "Сельхозпринадлежности",
-    "landwirtschaft/futtermittel": "Корма",
-
-    "jobs-business/stellenmarkt": "Вакансии",
-    "jobs-business/gewerbe-business": "Бизнес",
-}
-
-
-def parent_of(key: str) -> str:
-    """Раздел, которому принадлежит ключ. Для раздела — он сам."""
-    return key.split("/", 1)[0]
-
-
-def subsections_of(section: str) -> list[str]:
-    """Ключи подразделов раздела, в порядке объявления."""
-    return [key for key in SUBSECTIONS if parent_of(key) == section]
-
-
 def build_taxonomy() -> Taxonomy:
-    """Дерево из двух уровней: разделы и их подразделы."""
-    roots: list[Category] = []
-    for slug, (_emoji, name) in SECTIONS.items():
-        root = Category(id=slug, label=name, level=1, slug=slug)
-        root.children = [
-            Category(
-                id=key,
-                label=SUBSECTIONS[key],
-                level=2,
-                parent_id=slug,
-                slug=key.split("/", 1)[1],
-            )
-            for key in subsections_of(slug)
+    """Плоское дерево разделов.
+
+    Подразделы у сайта есть (46 штук), но в боте они не предлагаются: список
+    из 57 кнопок оказался неудобным. Объявления подраздела приходят вместе
+    с его разделом, так что охват от этого не страдает.
+    """
+    return Taxonomy(
+        [
+            Category(id=slug, label=name, level=1, slug=slug)
+            for slug, (_emoji, name) in SECTIONS.items()
         ]
-        roots.append(root)
-    return Taxonomy(roots)
+    )
 
 
 def normalize(key: str) -> str:
     """Привести пользовательский ввод к ключу раздела или подраздела.
 
     Понимает слаг, русскую подпись и немецкое название — чтобы работали
-    и `-c tiermarkt`, и `-c Животные`, и `-c Tiermarkt`, и `-c Автомобили`.
+    и `-c tiermarkt`, и `-c Животные`, и `-c Tiermarkt`.
     """
     needle = key.strip().casefold()
     for slug, (_emoji, name) in SECTIONS.items():
         if needle in (slug.casefold(), name.casefold(), SITEMAP_NAMES[slug].casefold()):
             return slug
-    for full, name in SUBSECTIONS.items():
-        tail = full.split("/", 1)[1]
-        if needle in (full.casefold(), tail.casefold(), name.casefold()):
-            return full
     return key.strip()
 
-
-# Плоский список для кнопок бота: разделы и сразу под ними их подразделы.
-# Подразделы помечены точкой — видно, что это вложенный выбор, а не ещё один
-# раздел. Выбор раздела означает «весь раздел целиком».
-CATEGORY_BUTTONS: dict[str, tuple[str, str]] = {}
-for _slug, (_emoji, _name) in SECTIONS.items():
-    CATEGORY_BUTTONS[_slug] = (_emoji, _name)
-    for _key in subsections_of(_slug):
-        CATEGORY_BUTTONS[_key] = ("· ", SUBSECTIONS[_key])

@@ -92,11 +92,30 @@ def category_from_url(url: str) -> str | None:
     return path[0] if path else None
 
 
+# Одна запись карты: адрес и дата последнего изменения.
+SITEMAP_ENTRY_RE = re.compile(
+    r"<loc>\s*([^<\s]+)\s*</loc>\s*(?:<lastmod>\s*([^<\s]+)\s*</lastmod>)?", re.S
+)
+
+
 def parse_sitemap(xml: str) -> list[tuple[str, str, str]]:
-    """Разобрать карту объявлений в список `(id, раздел, адрес)`."""
-    result: list[tuple[str, str, str]] = []
+    """Разобрать карту объявлений в список `(id, раздел, адрес)`.
+
+    **Сортируется по `<lastmod>` от новых к старым.** В самой карте порядок
+    произвольный, и без сортировки фильтр «дата публикации от сегодня» не
+    находил ничего: 88 проверенных объявлений шли вперемешку по датам.
+    После сортировки в первых 30 записях 22 объявления оказались не старше
+    двух дней.
+
+    `lastmod` — дата создания, а не публикации: сайт переиздаёт объявления,
+    и у поднятого старого дата публикации свежая при старом `lastmod`.
+    Поэтому порядок приблизительный, и ранний выход по дате всё равно
+    не включаем (`feed_sorted_by_date = False`) — иначе поднятые объявления
+    отсекались бы.
+    """
+    rows: list[tuple[str, str, str, str]] = []
     seen: set[str] = set()
-    for url in re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", xml):
+    for url, lastmod in SITEMAP_ENTRY_RE.findall(xml):
         match = AD_URL_RE.search(url)
         if match is None:
             continue
@@ -104,8 +123,10 @@ def parse_sitemap(xml: str) -> list[tuple[str, str, str]]:
         if listing_id in seen:
             continue
         seen.add(listing_id)
-        result.append((listing_id, match.group(1).split("/")[0], url))
-    return result
+        rows.append((lastmod or "", listing_id, match.group(1).split("/")[0], url))
+
+    rows.sort(key=lambda row: row[0], reverse=True)
+    return [(listing_id, section, url) for _lastmod, listing_id, section, url in rows]
 
 
 def _text(node: Node | None) -> str:
