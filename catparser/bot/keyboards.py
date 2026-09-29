@@ -19,7 +19,6 @@ from .labels import (
     category_button,
 )
 from .state import (
-    COUNTRY_LABELS,
     MAX_LISTINGS_LIMIT,
     FilterState,
     format_date,
@@ -97,20 +96,28 @@ def _category_rows(order: list[str]) -> list[int]:
 
 
 def country_keyboard(state: FilterState) -> InlineKeyboardMarkup:
-    """Страна объявления. Выбранная помечается галочкой."""
+    """Страна объявления. Список берётся у площадки: у каждой он свой."""
     builder = InlineKeyboardBuilder()
-    for value, label in COUNTRY_LABELS.items():
+    labels = state.country_labels
+    for value, label in labels.items():
         mark = "✅ " if state.country == value else ""
         builder.button(text=f"{mark}{label}", callback_data=f"cnt:{value}")
     # Это же экран «где искать», поэтому вариант без фильтра называется
     # по смыслу, а не «Без фильтра»: выбор всё-таки географический.
     mark = "" if state.country else "✅ "
-    builder.button(text=f"{mark}🌍 Все страны сайта", callback_data="cnt:none")
+    builder.button(text=f"{mark}👀Смотреть везде", callback_data="cnt:none")
     # Страны по две в ряд, нечётная остаётся одна; «все страны» и «назад»
     # отдельными строками. Считаем от длины списка, чтобы он мог меняться.
-    total = len(COUNTRY_LABELS)
+    total = len(labels)
     rows = [2] * (total // 2) + ([1] if total % 2 else [])
     return _with_back(builder, *rows, 1)
+
+
+def query_keyboard() -> InlineKeyboardMarkup:
+    """Шаг поисковой фразы: она вводится текстом, кнопка только «назад»."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text=BACK, callback_data="nav:back")
+    return _rows(builder, 1)
 
 
 def sales_keyboard() -> InlineKeyboardMarkup:
@@ -384,7 +391,9 @@ def cities_keyboard(cities: list, current: str, page: int = 0) -> InlineKeyboard
 
 STEP_PROMPTS = {
     "city": "🌎 Где искать? Вся страна или конкретный город:",
-    "country": "🌍 Где искать? Выберите страну:",
+    "query": "🔎 Введите поисковую фразу — одно-два слова, например "
+    "<code>logo design</code> или <code>seo</code>:",
+    "country": "🏰 В какой стране искать?",
     "categories": "🛍️ Выберите категории:",
     "sales": "👥 Выберите диапазон продаж продавца:",
     "shipping": "📦 Выберите доставку:",
@@ -423,6 +432,8 @@ def keyboard_for(
         from ..platforms import locations as platform_locations
 
         return cities_keyboard(platform_locations(state.platform), scope, page)
+    if step == "query":
+        return query_keyboard()
     if step == "country":
         return country_keyboard(state)
     if step == "categories":

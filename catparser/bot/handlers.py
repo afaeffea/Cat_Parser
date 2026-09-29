@@ -71,6 +71,10 @@ active_runs: dict[int, SearchRun] = {}
 # Пауза между карточками: Telegram ограничивает частоту сообщений в один чат.
 SEND_INTERVAL = 0.4
 
+# Поисковая фраза: длиннее просто не бывает осмысленной, а в адрес гига
+# укладывается несколько слов.
+MAX_QUERY_LENGTH = 60
+
 MAX_PRESETS = 12
 MAX_PRESET_NAME = 40
 
@@ -212,6 +216,10 @@ async def show_step(message: Message, fsm: FSMContext, step: str, new: bool = Fa
     text = f"{done}\n\n{STEP_PROMPTS[step]}" if done else STEP_PROMPTS[step]
     if step == "city":
         text += f"\n\nСейчас выбрано: {title}"
+    if step == "query":
+        # Фраза вводится текстом — сразу ждём ввода, нажимать ничего не нужно.
+        await fsm.update_data(typing="query")
+        await fsm.set_state(Wizard.typing)
     if step == "preset":
         # Имя вводится текстом, поэтому сразу переводим бота в ожидание ввода:
         # пользователю не нужно ничего нажимать, чтобы начать печатать.
@@ -602,7 +610,14 @@ async def on_typed(message: Message, state: FSMContext) -> None:
 
     filters = await get_state(state)
     try:
-        if step == "sales":
+        if step == "query":
+            phrase = " ".join(text.split())
+            if not phrase:
+                raise ValueError("фраза не может быть пустой")
+            if len(phrase) > MAX_QUERY_LENGTH:
+                raise ValueError(f"не длиннее {MAX_QUERY_LENGTH} символов")
+            filters.query = phrase
+        elif step == "sales":
             parse_range(text)  # проверяем формат, храним как ввёл пользователь
             filters.sales = text
         elif step == "listings":
@@ -773,8 +788,15 @@ async def on_run(callback: CallbackQuery, state: FSMContext) -> None:
         return
 
     filters = await get_state(state)
-    if not filters.categories:
-        await callback.answer("Не выбрана ни одна категория", show_alert=True)
+    if not filters.crawl_targets:
+        # У площадки с поиском по словам обходить нечего без фразы,
+        # у остальных — без категорий.
+        missing = (
+            "Введите поисковую фразу"
+            if "query" in filters.steps
+            else "Не выбрана ни одна категория"
+        )
+        await callback.answer(missing, show_alert=True)
         return
 
     await callback.answer()

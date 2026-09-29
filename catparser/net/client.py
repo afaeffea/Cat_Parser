@@ -180,13 +180,25 @@ class HttpClient:
         """Скачать HTML с ретраями. Бросает `Blocked`, если не вышло."""
         return self.get_text(url)
 
+    def get_bytes(self, url: str, guard: bool = True) -> bytes:
+        """Скачать ответ как есть — для архивов и прочего не-текста.
+
+        Нужен картам сайта, которые отдаются gzip-архивом: декодировать их
+        в строку нельзя, распаковывает вызывающий код.
+        """
+        return self._fetch(url, guard).content
+
     def get_text(self, url: str, guard: bool = True) -> str:
         """Скачать текст ответа с ретраями.
 
         `guard=False` отключает проверку содержимого: она рассчитана на
-        страницы с объявлениями, а служебные файлы вроде карты сайта выглядят
+        страницы объявлений, а служебные файлы вроде карты сайта выглядят
         иначе и до неё доходить не должны.
         """
+        return self._fetch(url, guard).text
+
+    def _fetch(self, url: str, guard: bool = True) -> httpx.Response:
+        """Один запрос с соблюдением robots, темпа и ретраев."""
         self._policy_for(url).check(url)
 
         last_error: Exception | None = None
@@ -207,10 +219,9 @@ class HttpClient:
                     log.debug("%s -> HTTP %d, не повторяем", url, response.status_code)
                     raise Gone(f"{url}: HTTP {response.status_code}")
                 response.raise_for_status()
-                html = response.text
                 if guard and self._html_guard is not None:
-                    self._html_guard(html)
-                return html
+                    self._html_guard(response.text)
+                return response
             except (_Retryable, PageRejected, httpx.HTTPError) as exc:
                 last_error = exc
                 if attempt == self.max_retries:

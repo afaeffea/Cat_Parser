@@ -98,6 +98,17 @@ class Equirodi(Platform):
     # «N annonces» — готовый счётчик, а не оценка по страницам: потолка нет.
     max_listings_limit: ClassVar[int | None] = None
     currency: ClassVar[str] = "€"
+    # Страны в объявлениях пишутся по-французски; список собран по замерам
+    # (~500 объявлений), а не угадан — см. CLAUDE.md.
+    countries: ClassVar[dict[str, str]] = {
+        "France": "🇫🇷 Франция",
+        "Belgique": "🇧🇪 Бельгия",
+        "Suisse": "🇨🇭 Швейцария",
+        "Espagne": "🇪🇸 Испания",
+        "Canada": "🇨🇦 Канада",
+        "Luxembourg": "🇱🇺 Люксембург",
+        "Maroc": "🇲🇦 Марокко",
+    }
 
     def __init__(
         self,

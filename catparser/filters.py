@@ -142,9 +142,13 @@ class ListingFilter:
     published_from: date | None = None
     max_active_listings: int | None = None
     max_reviews: int | None = None
-    # Страна объявления в терминах площадки («France»). Проверить её можно
-    # только по уже скачанному объявлению: в ленте страны нет.
+    # Страна объявления в терминах площадки («France», «PK»). Проверить её
+    # можно только по уже скачанному объявлению: в ленте страны нет.
     country: str | None = None
+    # Поисковая фраза: все её слова должны встретиться в названии.
+    # Лента отбирает по адресу (он собран из названия), но названия меняют,
+    # а старые адреса сайт сохраняет — поэтому проверяем ещё раз по факту.
+    query: str | None = None
 
     def seller_metric(self, listing: Listing) -> float | None:
         if listing.seller is None:
@@ -200,6 +204,11 @@ class ListingFilter:
             if posted is None or posted < self.published_from:
                 return False
 
+        if self.query:
+            title = (listing.title or "").casefold()
+            if not all(word in title for word in self.query.casefold().split()):
+                return False
+
         if self.country is not None:
             # Объявление без указанной страны подтвердить нечем — не пропускаем,
             # как и в остальных условиях.
@@ -220,6 +229,8 @@ class ListingFilter:
             parts.append(f"объявлений ≤ {self.max_active_listings}")
         if self.max_reviews is not None:
             parts.append(f"отзывов ≤ {self.max_reviews}")
+        if self.query:
+            parts.append(f"фраза: {self.query}")
         if self.country:
             parts.append(f"страна: {self.country}")
         if self.exclude_business:

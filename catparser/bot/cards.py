@@ -171,12 +171,14 @@ def render_card(
         if not seller.active_listings_exact:
             listings_count += "+"
 
-    tail = [
-        *links,
-        "",
-        *_moment_lines(listing.post_date, "🗓", "Дата публикации", tz),
-        f"💼 Кол-во объявлений: {listings_count}",
-    ]
+    tail = [*links, ""]
+    # Дату и число объявлений печатаем только там, где площадка их даёт:
+    # у гигов Fiverr даты публикации нет вовсе, а объявлений продавца
+    # сайт не считает.
+    if "published" in known:
+        tail += _moment_lines(listing.post_date, "🗓", "Дата публикации", tz)
+    if "listings" in known:
+        tail.append(f"💼 Кол-во объявлений: {listings_count}")
     if "reviews" in known:
         tail += [
             f"👥 Кол-во комментариев: {seller.reviews_count if seller else 0}",

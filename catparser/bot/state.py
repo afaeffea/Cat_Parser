@@ -13,6 +13,9 @@ from .labels import category_line, category_order
 # Шаги мастера в порядке прохождения. Город идёт первым: от него зависит
 # вся остальная выдача.
 STEPS = (
+    # Поисковая фраза: там, где у площадки нет дерева категорий, а есть поиск
+    # по словам. Вводится текстом, поэтому идёт первой.
+    "query",
     "city",
     # Страна: имеет смысл там, где площадка охватывает несколько стран.
     "country",
@@ -43,31 +46,6 @@ def steps_for(platform: str) -> tuple[str, ...]:
         return STEPS
     return tuple(step for step in STEPS if step in allowed)
 
-
-# Страны, которые встречаются в объявлениях equirodi.com. Ключ — то, как страну
-# пишет сам сайт, значение — подпись в боте. Список составлен по выборкам
-# (~500 объявлений), а не угадан: страна видна только на странице объявления,
-# и никакого перечня страна сайт не публикует.
-#
-# Порядок — по частоте. На выборке из 300 объявлений: Франция 264 (88%),
-# без адреса 26, Испания 4, Швейцария 3, Бельгия 3; Канада, Люксембург и
-# Марокко попадались по одному разу в других выборках. То есть всё, кроме
-# Франции, — единичные находки, и выбор такой страны означает долгий обход.
-#
-# Важно: у Equirodi есть отдельные сайты под страны (equirodi.be, .ch, .it,
-# .es, .nl, .co.uk), и объявлений там на порядок больше. Но тамошняя вёрстка
-# другая: ни счётчика объявлений продавца, ни метки «Pro» — то есть главные
-# фильтры бота там не работают. Поэтому парсер ходит только на .com,
-# а страна остаётся обычным фильтром по уже скачанному объявлению.
-COUNTRY_LABELS: dict[str, str] = {
-    "France": "🇫🇷 Франция",
-    "Belgique": "🇧🇪 Бельгия",
-    "Suisse": "🇨🇭 Швейцария",
-    "Espagne": "🇪🇸 Испания",
-    "Canada": "🇨🇦 Канада",
-    "Luxembourg": "🇱🇺 Люксембург",
-    "Maroc": "🇲🇦 Марокко",
-}
 
 # Сколько последних дней предлагать кнопками на шаге «дата публикации».
 PUBLISHED_DAYS = 5
@@ -108,7 +86,9 @@ class FilterState:
 
     # Ключ площадки из реестра `platforms`, не подпись.
     platform: str = "offerup"
-    # Страна объявления в терминах площадки («France»); None — без фильтра.
+    # Поисковая фраза, которую ввёл пользователь; пусто — фильтра нет.
+    query: str = ""
+    # Страна объявления в терминах площадки («France», «PK»); None — без фильтра.
     country: str | None = None
     categories: list[str] = field(default_factory=list)
     sales: str = "0-1"
@@ -129,6 +109,7 @@ class FilterState:
     def to_dict(self) -> dict[str, Any]:
         return {
             "platform": self.platform,
+            "query": self.query,
             "country": self.country,
             "categories": list(self.categories),
             "sales": self.sales,
@@ -150,6 +131,18 @@ class FilterState:
         return cls(**known)
 
     # -- операции мастера ----------------------------------------------------
+
+    @property
+    def crawl_targets(self) -> list[str]:
+        """Что просить у оркестратора: категории или поисковую фразу.
+
+        У площадки с поиском по словам дерева категорий нет — фразу она
+        принимает на их месте (`Platform.resolve_category`). Так поиск
+        обходится без правок протокола.
+        """
+        if "query" in self.steps:
+            return [self.query] if self.query else []
+        return list(self.categories)
 
     @property
     def category_ids(self) -> list[str]:
@@ -229,9 +222,17 @@ class FilterState:
             max_reviews=self.max_reviews if "reviews" in steps else None,
             exclude_business=self.only_private if "seller_type" in steps else False,
             country=self.country if "country" in steps else None,
+            query=self.query if "query" in steps else None,
         )
 
     # -- вывод ---------------------------------------------------------------
+
+    @property
+    def country_labels(self) -> dict[str, str]:
+        """Страны выбранной площадки: значение -> подпись."""
+        from ..platforms import countries
+
+        return countries(self.platform)
 
     def line_for(self, step: str, scope_title: str = "") -> list[str]:
         """Две строки сводки для одного шага: заголовок и выбранное значение.
@@ -242,12 +243,18 @@ class FilterState:
         if step == "city":
             return ["🌎 Область поиска:", f"┗ {scope_title}"] if scope_title else []
 
+        if step == "query":
+            return [
+                "🔎 Поисковая фраза:",
+                f"┗ {self.query}" if self.query else "┗ не задана",
+            ]
+
         if step == "country":
             return [
-                "🌍 Страна:",
-                f"┗ {COUNTRY_LABELS.get(self.country, self.country)}"
+                "🏰 Страна:",
+                f"┗ {self.country_labels.get(self.country, self.country)}"
                 if self.country
-                else "┗ 🌍 Все страны сайта",
+                else "┗ 👀Смотреть везде",
             ]
 
         if step == "categories":

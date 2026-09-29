@@ -99,7 +99,7 @@ class SearchRun:
     def _build_config(self) -> ScrapeConfig:
         limit = self.state.result_limit
         return ScrapeConfig(
-            categories=list(self.state.categories),
+            categories=self.state.crawl_targets,
             locations=list(self.settings.locations),
             listing_filter=self.state.to_filter(),
             subcategories=self.settings.subcategories,

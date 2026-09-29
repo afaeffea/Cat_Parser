@@ -12,6 +12,7 @@ from typing import Any
 from ..models import SearchLocation
 from .base import ListingParseError, Platform
 from .equirodi.platform import Equirodi
+from .fiverr.platform import Fiverr
 from .laendleanzeiger.platform import Laendleanzeiger
 from .offerup.platform import OfferUp
 
@@ -20,6 +21,7 @@ REGISTRY: dict[str, type[Platform]] = {
     OfferUp.key: OfferUp,
     Equirodi.key: Equirodi,
     Laendleanzeiger.key: Laendleanzeiger,
+    Fiverr.key: Fiverr,
 }
 
 
@@ -76,6 +78,12 @@ def currency(key: str) -> str:
     return platform.currency if platform else "$"
 
 
+def countries(key: str) -> dict[str, str]:
+    """Страны площадки для шага «страна»."""
+    platform = REGISTRY.get(key)
+    return platform.countries if platform else {}
+
+
 def supported_filters(key: str) -> frozenset[str]:
     """Шаги мастера, которые поддерживает площадка."""
     platform = REGISTRY.get(key)
@@ -94,6 +102,7 @@ __all__ = [
     "seller_url",
     "supported_filters",
     "currency",
+    "countries",
     "locations",
     "find_location",
 ]
