@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from .filters import ListingFilter, to_date
-from .models import Listing, SearchLocation
+from .models import Listing, SearchLocation, Seller
 from .platforms import ListingParseError, Platform
 from .net.client import Blocked
 from .storage import Database
@@ -119,6 +119,8 @@ class Scraper:
         self._exhausted: set[tuple[str, str]] = set()
         # Можно ли обрывать ленту, наткнувшись на череду старых объявлений.
         self.date_ordered = platform.feed_sorted_by_date
+        # Продавцы, прочитанные до загрузки объявления: чтобы не читать дважды.
+        self._early_sellers: dict[str, Seller] = {}
         # Счётчики инкрементируются из воркеров, поэтому под локом.
         self._stats_lock = threading.Lock()
         self._stop = threading.Event()
@@ -321,8 +323,17 @@ class Scraper:
         if self.stopped:
             return None, False
 
-        listing: Listing | None = None
         key = self.platform.key
+        # Если продавца можно узнать по идентификатору из ленты, условия по
+        # нему проверяются до загрузки объявления: на Fiverr это отсекает
+        # девять из десяти кандидатов, не качая двухмегабайтную страницу.
+        if self.config.listing_filter.has_seller_conditions:
+            if not self._seller_passes_early(listing_id):
+                with self._stats_lock:
+                    self.stats.checked += 1
+                return None, False
+
+        listing: Listing | None = None
         if self.config.use_cache and self.db.has_listing(
             listing_id, self.config.cache_hours, platform=key
         ):
@@ -349,6 +360,33 @@ class Scraper:
                 self.stats.matched += 1
         return listing, passed
 
+    def _seller_passes_early(self, listing_id: str) -> bool:
+        """Проверить условия по продавцу, ещё не скачав объявление.
+
+        Возвращает True и когда проверить нечем: тогда решение примет обычный
+        путь после загрузки.
+        """
+        seller_id = self.platform.seller_id_for(listing_id)
+        if seller_id is None:
+            return True
+
+        seller = None
+        if self.config.use_cache and not self.config.listing_filter.needs_fresh_seller:
+            seller = self.db.get_seller(
+                seller_id, self.config.cache_hours, platform=self.platform.key
+            )
+        if seller is None:
+            try:
+                seller = self.platform.fetch_seller(seller_id)
+            except Blocked as exc:
+                log.debug("продавец %s не прочитан: %s", seller_id, exc)
+                return True
+        if seller is None:
+            return True
+
+        self._early_sellers[listing_id] = seller
+        return self.config.listing_filter.matches_seller(seller)
+
     def _enrich_seller(self, listing: Listing) -> None:
         """Дочитать профиль продавца, если он ещё не полный."""
         seller = listing.seller
@@ -367,9 +405,14 @@ class Scraper:
             return None
 
         listing.source_city = location.label
-        # Полный профиль нужен сразу, только если по нему будут фильтровать.
-        # Иначе он дочитается уже после фильтра, у прошедших (`_enrich_seller`).
-        if self.config.listing_filter.has_seller_conditions:
+        early = self._early_sellers.pop(listing_id, None)
+        if early is not None and listing.seller is not None:
+            # Продавца уже читали до загрузки — переносим оттуда то, чего нет
+            # на странице объявления, и второй раз за ним не ходим.
+            listing.seller.is_online = early.is_online
+        elif self.config.listing_filter.has_seller_conditions:
+            # Полный профиль нужен сразу, только если по нему будут фильтровать.
+            # Иначе он дочитается после фильтра, у прошедших (`_enrich_seller`).
             listing.seller = self._resolve_seller(listing)
         with self._stats_lock:
             if listing.seller is None or not listing.seller.fetched_at:
@@ -384,7 +427,9 @@ class Scraper:
         if seller is None:
             return None
 
-        if self.config.use_cache:
+        # Статус сети живёт минуты: когда по нему фильтруют, кэш продавца
+        # отвечал бы на вопрос «был ли он онлайн утром».
+        if self.config.use_cache and not self.config.listing_filter.needs_fresh_seller:
             cached = self.db.get_seller(
                 seller.seller_id, self.config.cache_hours, platform=self.platform.key
             )

@@ -114,6 +114,15 @@ class Platform(ABC):
     def feed_page(self, category, page: int, condition: str | None = None) -> list[FeedTile]:
         """Одна страница ленты категории. Пустой список — лента кончилась."""
 
+    def seller_id_for(self, listing_id: str) -> str | None:
+        """Продавец, известный уже по идентификатору из ленты.
+
+        Позволяет проверить условия по продавцу **до** загрузки объявления.
+        Возвращает None там, где продавца заранее не узнать, — тогда обход
+        идёт обычным путём.
+        """
+        return None
+
     @abstractmethod
     def fetch_listing(self, listing_id: str) -> Listing:
         """Полные данные объявления вместе с продавцом."""

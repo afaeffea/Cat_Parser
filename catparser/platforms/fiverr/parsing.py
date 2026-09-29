@@ -65,6 +65,20 @@ JSON_LD_RE = re.compile(
 )
 
 
+# `"seller_online":false` на витрине продавца. Единственный разрешённый
+# источник статуса: сама страница гига его не содержит, а AJAX-маршрут
+# `/users/:username/is_online` запрещён robots.txt.
+SELLER_ONLINE_RE = re.compile(r'"seller_online"\s*:\s*(true|false)')
+
+
+def parse_seller_online(html: str) -> bool | None:
+    """Статус сети с витрины продавца; None — если однозначного ответа нет."""
+    values = set(SELLER_ONLINE_RE.findall(html))
+    if len(values) != 1:
+        return None
+    return values.pop() == "true"
+
+
 def check_gig_page(html: str) -> None:
     """Проверка для HTTP-клиента: это действительно страница гига."""
     if '"overview"' not in html and "application/ld+json" not in html:

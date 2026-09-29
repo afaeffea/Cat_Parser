@@ -26,6 +26,8 @@ STEPS = (
     "listings",
     # Тип продавца: есть не везде — на OfferUp сайт его не показывает.
     "seller_type",
+    # Статус сети продавца: есть там, где площадка его показывает.
+    "online",
     "published",
     "reviews",
     "limit",
@@ -88,6 +90,8 @@ class FilterState:
     platform: str = "offerup"
     # Поисковая фраза, которую ввёл пользователь; пусто — фильтра нет.
     query: str = ""
+    # True — показывать только тех, кто сейчас в сети.
+    online_only: bool = False
     # Страна объявления в терминах площадки («France», «PK»); None — без фильтра.
     country: str | None = None
     categories: list[str] = field(default_factory=list)
@@ -110,6 +114,7 @@ class FilterState:
         return {
             "platform": self.platform,
             "query": self.query,
+            "online_only": self.online_only,
             "country": self.country,
             "categories": list(self.categories),
             "sales": self.sales,
@@ -223,6 +228,7 @@ class FilterState:
             exclude_business=self.only_private if "seller_type" in steps else False,
             country=self.country if "country" in steps else None,
             query=self.query if "query" in steps else None,
+            online_only=self.online_only if "online" in steps else False,
         )
 
     # -- вывод ---------------------------------------------------------------
@@ -294,6 +300,12 @@ class FilterState:
             return [
                 "🧑‍🌾 Тип продавца:",
                 "┗ 🙋Только частные" if self.only_private else "┗ 🔴Без фильтра",
+            ]
+
+        if step == "online":
+            return [
+                "🛜 Статус сети продавца:",
+                "┗ 🟢Онлайн" if self.online_only else "┗ 🔴Без фильтра",
             ]
 
         if step == "published":

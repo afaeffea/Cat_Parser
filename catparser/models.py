@@ -30,6 +30,10 @@ class Seller:
     is_business: bool = False
     is_premium: bool = False
     is_verified: bool = False
+    # Сейчас ли продавец в сети. Значение живёт минуты, поэтому **не пишется
+    # в кэш**: колонки под него нет, а из базы продавец приходит с None.
+    # Фильтр по нему заставляет перечитать профиль (см. `needs_fresh_seller`).
+    is_online: bool | None = None
     # Сколько активных объявлений сейчас у продавца. Сайт отдаёт страницами по 12,
     # поэтому при 12 значение неточное — это нижняя граница (см. active_listings_exact).
     active_listings: int = 0

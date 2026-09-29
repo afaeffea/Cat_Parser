@@ -29,10 +29,12 @@ from __future__ import annotations
 import gzip
 import logging
 import threading
+from dataclasses import replace
+from datetime import datetime, timezone
 from typing import ClassVar
 
 from ...models import FeedTile, Listing, SearchLocation, Seller
-from ...net.client import HttpClient
+from ...net.client import Blocked, HttpClient
 from ...taxonomy import Category, Taxonomy
 from ..base import Platform
 from .parsing import (
@@ -42,6 +44,7 @@ from .parsing import (
     keyword_matches,
     listing_id_from_url,
     parse_gig,
+    parse_seller_online,
 )
 
 log = logging.getLogger(__name__)
@@ -53,6 +56,12 @@ SITEMAP_PARTS = 7
 
 # Сколько гигов считать одной «страницей» ленты: нарезаем мы, а не сайт.
 PAGE_SIZE = 44
+
+# Минимальная пауза между стартами запросов. Сайт терпит умеренный темп,
+# но на серии запросов к витринам продавцов включает защиту: сначала 403
+# на витрины, затем и на главную. Страницы тяжёлые (гиг ~1.7 МБ, витрина
+# ~1.4 МБ), так что торопиться здесь нечем.
+MIN_DELAY = 1.0
 
 # Страна ищется по всему сайту: гео-привязки у гигов нет.
 WHOLE_SITE = SearchLocation(
@@ -74,7 +83,7 @@ class Fiverr(Platform):
     # продаж и активных объявлений сайт не показывает, статус «онлайн»
     # лежит за запрещённым `/users/`.
     supported_filters: ClassVar[frozenset[str]] = frozenset(
-        {"query", "country", "reviews", "limit", "preset"}
+        {"query", "country", "online", "reviews", "limit", "preset"}
     )
     # В картах нет ни дат, ни осмысленного порядка.
     feed_sorted_by_date: ClassVar[bool] = False
@@ -91,7 +100,7 @@ class Fiverr(Platform):
     ) -> None:
         self.client = HttpClient(
             base_url=BASE_URL,
-            delay=delay,
+            delay=max(delay, MIN_DELAY),
             timeout=timeout,
             max_retries=max_retries,
             proxy=proxy,
@@ -209,10 +218,36 @@ class Fiverr(Platform):
                 tiles.append(FeedTile(listing_id=listing_id))
         return tiles
 
+    def seller_id_for(self, listing_id: str) -> str | None:
+        """Имя продавца — первый сегмент адреса гига."""
+        return listing_id.split("/", 1)[0] or None
+
     def fetch_listing(self, listing_id: str) -> Listing:
         url = self.listing_url(listing_id)
         return parse_gig(self.client.get_text(url), url)
 
     def fetch_seller(self, seller_id: str, known: Seller | None = None) -> Seller | None:
-        """Профиль продавца запрещён robots.txt — данных сверх гига нет."""
-        return None
+        """Дочитать статус сети с витрины продавца.
+
+        Витрина `/<username>` robots.txt разрешает — в отличие от `/users/`,
+        куда сайт ходит за тем же статусом своим AJAX-запросом. Больше ничего
+        оттуда не берём: имя, страна и отзывы уже есть со страницы гига.
+
+        Статус живёт минуты, поэтому в кэш он не попадает (колонки под него
+        нет), а `ListingFilter.needs_fresh_seller` заставляет перечитать
+        витрину при каждом поиске с этим фильтром.
+        """
+        try:
+            # guard=False: у витрины своя вёрстка, без блока гига.
+            html = self.client.get_text(self.seller_url(seller_id), guard=False)
+        except Blocked as exc:
+            log.debug("витрина %s не прочитана: %s", seller_id, exc)
+            return None
+
+        online = parse_seller_online(html)
+        base = known or Seller(seller_id=seller_id, platform=self.key)
+        return replace(
+            base,
+            is_online=online,
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+        )

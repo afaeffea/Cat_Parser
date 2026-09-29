@@ -113,6 +113,14 @@ def country_keyboard(state: FilterState) -> InlineKeyboardMarkup:
     return _with_back(builder, *rows, 1)
 
 
+def online_keyboard() -> InlineKeyboardMarkup:
+    """Статус сети продавца."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🟢Онлайн", callback_data="onl:yes")
+    builder.button(text=NO_FILTER, callback_data="onl:none")
+    return _with_back(builder, 2)
+
+
 def query_keyboard() -> InlineKeyboardMarkup:
     """Шаг поисковой фразы: она вводится текстом, кнопка только «назад»."""
     builder = InlineKeyboardBuilder()
@@ -394,6 +402,7 @@ STEP_PROMPTS = {
     "query": "🔎 Введите поисковую фразу — одно-два слова, например "
     "<code>logo design</code> или <code>seo</code>:",
     "country": "🏰 В какой стране искать?",
+    "online": "🛜 Какой статус сети у продавца?",
     "categories": "🛍️ Выберите категории:",
     "sales": "👥 Выберите диапазон продаж продавца:",
     "shipping": "📦 Выберите доставку:",
@@ -436,6 +445,8 @@ def keyboard_for(
         return query_keyboard()
     if step == "country":
         return country_keyboard(state)
+    if step == "online":
+        return online_keyboard()
     if step == "categories":
         return categories_keyboard(state)
     if step == "sales":

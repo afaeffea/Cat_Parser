@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
-from .models import Listing
+from .models import Listing, Seller
 
 # Метрики продавца, по которым разрешено фильтровать (--sales-field).
 SALES_FIELDS = {
@@ -145,6 +145,9 @@ class ListingFilter:
     # Страна объявления в терминах площадки («France», «PK»). Проверить её
     # можно только по уже скачанному объявлению: в ленте страны нет.
     country: str | None = None
+    # Только те, кто сейчас в сети. Значение быстро устаревает, поэтому
+    # включённый фильтр запрещает брать продавца из кэша.
+    online_only: bool = False
     # Поисковая фраза: все её слова должны встретиться в названии.
     # Лента отбирает по адресу (он собран из названия), но названия меняют,
     # а старые адреса сайт сохраняет — поэтому проверяем ещё раз по факту.
@@ -159,12 +162,54 @@ class ListingFilter:
     def has_seller_conditions(self) -> bool:
         """Задано ли хоть одно условие по продавцу."""
         return bool(
-            self.exclude_business
+            self.online_only
+            or self.exclude_business
             or not self.sales.is_open
             or self.max_reviews is not None
             or self.max_active_listings is not None
             or self.registered_from is not None
         )
+
+    @property
+    def needs_fresh_seller(self) -> bool:
+        """Нужны ли данные продавца «прямо сейчас», а не из кэша.
+
+        Статус сети меняется за минуты: кэш шестичасовой давности отвечал бы
+        на вопрос «был ли он онлайн утром», а спрашивают про сейчас.
+        """
+        return self.online_only
+
+    def matches_seller(self, seller: Seller) -> bool:
+        """Только условия по продавцу — без цены, даты и страны.
+
+        Вынесено отдельно, чтобы продавца можно было проверить **до** загрузки
+        объявления там, где площадка называет его по идентификатору из ленты.
+        На Fiverr это экономит основную часть работы: страница гига весит
+        под два мегабайта, а условию «сейчас в сети» отвечает каждый девятый.
+        """
+        if self.online_only and not seller.is_online:
+            # None означает «не знаем» — под «сейчас в сети» не подходит.
+            return False
+        if self.exclude_business and seller.is_business:
+            return False
+        if not self.sales.contains(getattr(seller, self.sales_field, None)):
+            return False
+        if self.max_reviews is not None and seller.reviews_count > self.max_reviews:
+            return False
+
+        if self.max_active_listings is not None:
+            if seller.active_listings > self.max_active_listings:
+                return False
+            # Неточное значение — это нижняя граница ("12 и больше"),
+            # подтвердить соответствие лимиту нечем, поэтому не пропускаем.
+            if not seller.active_listings_exact:
+                return False
+
+        if self.registered_from is not None:
+            joined = to_date(seller.joined)
+            if joined is None or joined < self.registered_from:
+                return False
+        return True
 
     def matches(self, listing: Listing) -> bool:
         seller = listing.seller
@@ -175,26 +220,8 @@ class ListingFilter:
             # если же спрашивали только цену, дату или страну — проверяем их.
             if self.has_seller_conditions:
                 return False
-        else:
-            if self.exclude_business and seller.is_business:
-                return False
-            if not self.sales.contains(self.seller_metric(listing)):
-                return False
-            if self.max_reviews is not None and seller.reviews_count > self.max_reviews:
-                return False
-
-            if self.max_active_listings is not None:
-                if seller.active_listings > self.max_active_listings:
-                    return False
-                # Неточное значение — это нижняя граница ("12 и больше"),
-                # подтвердить соответствие лимиту нечем, поэтому не пропускаем.
-                if not seller.active_listings_exact:
-                    return False
-
-            if self.registered_from is not None:
-                joined = to_date(seller.joined)
-                if joined is None or joined < self.registered_from:
-                    return False
+        elif not self.matches_seller(seller):
+            return False
 
         if not self.price.is_open and not self.price.contains(listing.price):
             return False
@@ -229,6 +256,8 @@ class ListingFilter:
             parts.append(f"объявлений ≤ {self.max_active_listings}")
         if self.max_reviews is not None:
             parts.append(f"отзывов ≤ {self.max_reviews}")
+        if self.online_only:
+            parts.append("только онлайн")
         if self.query:
             parts.append(f"фраза: {self.query}")
         if self.country:

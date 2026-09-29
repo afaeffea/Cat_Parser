@@ -506,6 +506,15 @@ async def on_shipping(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("onl:"))
+async def on_online(callback: CallbackQuery, state: FSMContext) -> None:
+    filters = await get_state(state)
+    filters.online_only = callback.data.endswith("yes")
+    await save_state(state, filters)
+    await advance(callback.message, state, "online")
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("cnt:"))
 async def on_country(callback: CallbackQuery, state: FSMContext) -> None:
     value = callback.data.split(":", 1)[1]
