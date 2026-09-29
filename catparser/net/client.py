@@ -32,6 +32,16 @@ class Blocked(RuntimeError):
     """Сайт устойчиво отдаёт challenge/403 — продолжать бессмысленно."""
 
 
+class Challenged(Blocked):
+    """Сайт требует пройти проверку в браузере (JS-челлендж).
+
+    Так отвечает антибот вроде PerimeterX: приходит 403 со страницей
+    «It needs a human touch» и кодом PXCR…. Повторять бессмысленно — нужен
+    исполняемый JavaScript, которого у нас нет. Обходить такую проверку мы
+    не будем, поэтому просто останавливаемся и говорим об этом честно.
+    """
+
+
 class Gone(Blocked):
     """Страницы нет и не будет: 404, 410 и прочие отказы без надежды.
 
@@ -134,7 +144,7 @@ class HttpClient:
         self._policies: dict[str, RobotsPolicy] = {}
         self._policy_lock = threading.Lock()
         self.robots = self._policy_for(base_url) if base_url else RobotsPolicy([])
-        self.stats = {"requests": 0, "retries": 0, "blocked": 0}
+        self.stats = {"requests": 0, "retries": 0, "blocked": 0, "challenged": 0}
         self._stats_lock = threading.Lock()
 
     def _policy_for(self, url: str) -> RobotsPolicy:
@@ -212,6 +222,14 @@ class HttpClient:
                 with self._stats_lock:
                     self.stats["requests"] += 1
                 if response.status_code in RETRY_STATUS:
+                    if _is_challenge(response):
+                        with self._stats_lock:
+                            self.stats["challenged"] = (
+                                self.stats.get("challenged", 0) + 1
+                            )
+                        raise Challenged(
+                            f"{url}: сайт требует проверку в браузере"
+                        )
                     raise _Retryable(f"HTTP {response.status_code}")
                 if 400 <= response.status_code < 500:
                     # Остальные клиентские коды окончательны: 410 у снятого
@@ -242,6 +260,22 @@ class HttpClient:
         with self._stats_lock:
             self.stats["blocked"] += 1
         raise Blocked(f"не удалось получить {url}: {last_error}")
+
+
+# Признаки страницы-заглушки антибота. Проверяем по телу, а не по коду:
+# 403 бывает и обычным, а челлендж отличается именно содержимым.
+CHALLENGE_MARKERS = ("px-captcha", "PXCR", "_pxAppId", "It needs a human touch")
+
+
+def _is_challenge(response: httpx.Response) -> bool:
+    """Ответ — это страница проверки антибота, а не сам сайт."""
+    if response.status_code != 403:
+        return False
+    try:
+        body = response.text[:20000]
+    except Exception:  # noqa: BLE001 — тело может быть нечитаемым
+        return False
+    return any(marker in body for marker in CHALLENGE_MARKERS)
 
 
 class _Retryable(RuntimeError):

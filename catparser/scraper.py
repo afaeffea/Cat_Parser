@@ -27,7 +27,7 @@ from typing import Callable, Iterator
 from .filters import ListingFilter, to_date
 from .models import Listing, SearchLocation, Seller
 from .platforms import ListingParseError, Platform
-from .net.client import Blocked
+from .net.client import Blocked, Challenged
 from .storage import Database
 from .taxonomy import Category, CategoryError, Taxonomy, expand
 
@@ -40,6 +40,10 @@ _EPOCH = date(1970, 1, 1)
 # что лента ушла за выбранную дату публикации. Лента отсортирована от свежих
 # к старым, но не строго, поэтому обрываем не на первом же, а с запасом.
 STALE_STREAK = 25
+
+# Сколько проверок в браузере подряд считать стеной: дальше обход
+# бессмысленен, площадка не отдаёт данные роботу.
+CHALLENGE_LIMIT = 10
 
 
 @dataclass
@@ -84,6 +88,9 @@ class ScrapeStats:
     fetched: int = 0
     from_cache: int = 0
     failed: int = 0
+    # Сколько раз площадка потребовала проверку в браузере (антибот).
+    # Отдельно от ошибок: это не сбой, а отказ отдавать данные роботу.
+    challenged: int = 0
     no_seller: int = 0
     # matched — сколько прошло фильтр всего, passed — сколько реально отдано
     # наружу (с учётом ограничения на город). Лимит считается по passed.
@@ -133,6 +140,15 @@ class Scraper:
         return stop_after is not None and self.stats.passed >= stop_after
 
     @property
+    def challenge_wall(self) -> bool:
+        """Площадка отвечает проверками в браузере, а не данными.
+
+        Дальше идти бессмысленно: каждый запрос упирается в ту же заглушку,
+        а пользователь ждёт. Лучше остановиться и сказать об этом.
+        """
+        return self.stats.challenged >= CHALLENGE_LIMIT
+
+    @property
     def budget_spent(self) -> bool:
         """Бюджет на проверку объявлений исчерпан."""
         budget = self.config.max_checked
@@ -148,7 +164,12 @@ class Scraper:
 
     @property
     def done(self) -> bool:
-        return self.stopped or self.limit_reached or self.budget_spent
+        return (
+            self.stopped
+            or self.limit_reached
+            or self.budget_spent
+            or self.challenge_wall
+        )
 
     # -- план обхода ---------------------------------------------------------
 
@@ -320,7 +341,10 @@ class Scraper:
         self, listing_id: str, location: SearchLocation
     ) -> tuple[Listing | None, bool]:
         """Взять объявление из кэша или скачать, затем проверить фильтром."""
-        if self.stopped:
+        # `done`, а не только `stopped`: когда бюджет исчерпан, лимит набран
+        # или площадка встала стеной проверок, оставшиеся задачи в пуле
+        # должны выйти сразу, а не доделывать свои запросы.
+        if self.done:
             return None, False
 
         key = self.platform.key
@@ -379,10 +403,16 @@ class Scraper:
             try:
                 seller = self.platform.fetch_seller(seller_id)
             except Blocked as exc:
+                if isinstance(exc, Challenged):
+                    with self._stats_lock:
+                        self.stats.challenged += 1
                 log.debug("продавец %s не прочитан: %s", seller_id, exc)
-                return True
+                seller = None
         if seller is None:
-            return True
+            # Условия по продавцу заданы, а проверить их нечем. Пропускать
+            # нельзя (неподтверждённое не проходит), но и качать объявление
+            # незачем — оно всё равно не пройдёт фильтр.
+            return False
 
         self._early_sellers[listing_id] = seller
         return self.config.listing_filter.matches_seller(seller)
@@ -400,7 +430,10 @@ class Scraper:
             listing = self.platform.fetch_listing(listing_id)
         except (Blocked, ListingParseError) as exc:
             with self._stats_lock:
-                self.stats.failed += 1
+                if isinstance(exc, Challenged):
+                    self.stats.challenged += 1
+                else:
+                    self.stats.failed += 1
             log.debug("объявление %s пропущено: %s", listing_id, exc)
             return None
 

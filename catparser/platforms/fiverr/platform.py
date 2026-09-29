@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from typing import ClassVar
 
 from ...models import FeedTile, Listing, SearchLocation, Seller
-from ...net.client import Blocked, HttpClient
+from ...net.client import Blocked, Challenged, HttpClient
 from ...taxonomy import Category, Taxonomy
 from ..base import Platform
 from .parsing import (
@@ -240,6 +240,11 @@ class Fiverr(Platform):
         try:
             # guard=False: у витрины своя вёрстка, без блока гига.
             html = self.client.get_text(self.seller_url(seller_id), guard=False)
+        except Challenged:
+            # Проверку в браузере не глушим: пусть оркестратор её посчитает
+            # и остановит обход, а бот скажет об этом пользователю. Иначе
+            # поиск молча перебирал бы весь бюджет впустую.
+            raise
         except Blocked as exc:
             log.debug("витрина %s не прочитана: %s", seller_id, exc)
             return None
