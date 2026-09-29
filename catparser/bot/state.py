@@ -92,8 +92,8 @@ class FilterState:
     query: str = ""
     # True — показывать только тех, кто сейчас в сети.
     online_only: bool = False
-    # Страна объявления в терминах площадки («France», «PK»); None — без фильтра.
-    country: str | None = None
+    # Выбранные страны в терминах площадки («France», «PK»). Пусто — все.
+    countries: list[str] = field(default_factory=list)
     categories: list[str] = field(default_factory=list)
     sales: str = "0-1"
     shipping_only: bool = False
@@ -115,7 +115,7 @@ class FilterState:
             "platform": self.platform,
             "query": self.query,
             "online_only": self.online_only,
-            "country": self.country,
+            "countries": list(self.countries),
             "categories": list(self.categories),
             "sales": self.sales,
             "shipping_only": self.shipping_only,
@@ -158,6 +158,19 @@ class FilterState:
     def steps(self) -> tuple[str, ...]:
         """Шаги мастера, которые проходит эта площадка."""
         return steps_for(self.platform)
+
+    def toggle_country(self, code: str) -> None:
+        """Отметить страну или снять отметку."""
+        if code in self.countries:
+            self.countries.remove(code)
+        else:
+            self.countries.append(code)
+            order = list(self.country_labels)
+            self.countries.sort(key=lambda c: order.index(c) if c in order else 999)
+
+    def select_all_countries(self) -> None:
+        """«Смотреть везде» — снять все отметки: пустой список значит «все»."""
+        self.countries = []
 
     def toggle_category(self, cid: str) -> None:
         order = self.category_ids
@@ -226,7 +239,9 @@ class FilterState:
             ),
             max_reviews=self.max_reviews if "reviews" in steps else None,
             exclude_business=self.only_private if "seller_type" in steps else False,
-            country=self.country if "country" in steps else None,
+            countries=(
+                frozenset(self.countries) if "country" in steps else frozenset()
+            ),
             query=self.query if "query" in steps else None,
             online_only=self.online_only if "online" in steps else False,
         )
@@ -256,11 +271,14 @@ class FilterState:
             ]
 
         if step == "country":
-            return [
-                "🏰 Страна:",
-                f"┗ {self.country_labels.get(self.country, self.country)}"
-                if self.country
-                else "┗ 👀Смотреть везде",
+            head = ["🏰 Страна:"]
+            if not self.countries:
+                return head + ["┗ 👀Смотреть везде"]
+            labels = self.country_labels
+            if len(self.countries) > 4:
+                return head + [f"┗ выбрано стран: {len(self.countries)}"]
+            return head + [
+                f"┗ {labels.get(code, code)}" for code in self.countries
             ]
 
         if step == "categories":

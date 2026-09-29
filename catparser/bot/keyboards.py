@@ -95,22 +95,41 @@ def _category_rows(order: list[str]) -> list[int]:
     return rows
 
 
-def country_keyboard(state: FilterState) -> InlineKeyboardMarkup:
-    """Страна объявления. Список берётся у площадки: у каждой он свой."""
+# Сколько стран показывать на одной странице выбора.
+COUNTRIES_PER_PAGE = 16
+
+
+def country_keyboard(state: FilterState, page: int = 0) -> InlineKeyboardMarkup:
+    """Страны объявления: мультивыбор с листанием.
+
+    Список берётся у площадки — у каждой свои обозначения. Стран бывает больше
+    сотни, поэтому они листаются страницами, а отмеченные помечаются галочкой.
+    Пустой выбор означает «везде»: так по умолчанию ничего не отсекается.
+    """
     builder = InlineKeyboardBuilder()
     labels = state.country_labels
-    for value, label in labels.items():
-        mark = "✅ " if state.country == value else ""
-        builder.button(text=f"{mark}{label}", callback_data=f"cnt:{value}")
-    # Это же экран «где искать», поэтому вариант без фильтра называется
-    # по смыслу, а не «Без фильтра»: выбор всё-таки географический.
-    mark = "" if state.country else "✅ "
+    codes = list(labels)
+    total_pages = max(1, (len(codes) + COUNTRIES_PER_PAGE - 1) // COUNTRIES_PER_PAGE)
+    page = max(0, min(page, total_pages - 1))
+
+    chunk = codes[page * COUNTRIES_PER_PAGE : (page + 1) * COUNTRIES_PER_PAGE]
+    for code in chunk:
+        mark = "✅ " if code in state.countries else ""
+        builder.button(text=f"{mark}{labels[code]}", callback_data=f"cnt:{code}")
+
+    nav: list[int] = []
+    if total_pages > 1:
+        builder.button(text="◀", callback_data=f"cntpage:{page - 1}")
+        builder.button(text=f"{page + 1}/{total_pages}", callback_data="cntpage:noop")
+        builder.button(text="▶", callback_data=f"cntpage:{page + 1}")
+        nav = [3]
+
+    mark = "" if state.countries else "✅ "
     builder.button(text=f"{mark}👀Смотреть везде", callback_data="cnt:none")
-    # Страны по две в ряд, нечётная остаётся одна; «все страны» и «назад»
-    # отдельными строками. Считаем от длины списка, чтобы он мог меняться.
-    total = len(labels)
-    rows = [2] * (total // 2) + ([1] if total % 2 else [])
-    return _with_back(builder, *rows, 1)
+    builder.button(text="✅ Подтвердить выбор", callback_data="cnt:done")
+    builder.button(text=BACK, callback_data="nav:back")
+    rows = [2] * (len(chunk) // 2) + ([1] if len(chunk) % 2 else [])
+    return _rows(builder, *rows, *nav, 1, 1, 1)
 
 
 def online_keyboard() -> InlineKeyboardMarkup:
@@ -401,7 +420,7 @@ STEP_PROMPTS = {
     "city": "🌎 Где искать? Вся страна или конкретный город:",
     "query": "🔎 Введите поисковую фразу — одно-два слова, например "
     "<code>logo design</code> или <code>seo</code>:",
-    "country": "🏰 В какой стране искать?",
+    "country": "🏰 В каких странах искать? Можно отметить несколько:",
     "online": "🛜 Какой статус сети у продавца?",
     "categories": "🛍️ Выберите категории:",
     "sales": "👥 Выберите диапазон продаж продавца:",
@@ -444,7 +463,7 @@ def keyboard_for(
     if step == "query":
         return query_keyboard()
     if step == "country":
-        return country_keyboard(state)
+        return country_keyboard(state, page)
     if step == "online":
         return online_keyboard()
     if step == "categories":

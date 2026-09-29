@@ -142,9 +142,14 @@ class ListingFilter:
     published_from: date | None = None
     max_active_listings: int | None = None
     max_reviews: int | None = None
-    # Страна объявления в терминах площадки («France», «PK»). Проверить её
-    # можно только по уже скачанному объявлению: в ленте страны нет.
-    country: str | None = None
+    # Страны объявления в терминах площадки («France», «PK»). Пусто — без
+    # фильтра. Проверить можно только по уже скачанному объявлению.
+    countries: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        # Сравниваем без учёта регистра: у одной площадки «France»,
+        # у другой «PK», а прийти может что угодно.
+        self.countries = frozenset(code.casefold() for code in self.countries)
     # Только те, кто сейчас в сети. Значение быстро устаревает, поэтому
     # включённый фильтр запрещает брать продавца из кэша.
     online_only: bool = False
@@ -236,10 +241,10 @@ class ListingFilter:
             if not all(word in title for word in self.query.casefold().split()):
                 return False
 
-        if self.country is not None:
+        if self.countries:
             # Объявление без указанной страны подтвердить нечем — не пропускаем,
             # как и в остальных условиях.
-            if (listing.country or "").casefold() != self.country.casefold():
+            if (listing.country or "").casefold() not in self.countries:
                 return False
 
         return True
@@ -260,8 +265,8 @@ class ListingFilter:
             parts.append("только онлайн")
         if self.query:
             parts.append(f"фраза: {self.query}")
-        if self.country:
-            parts.append(f"страна: {self.country}")
+        if self.countries:
+            parts.append(f"стран: {len(self.countries)}")
         if self.exclude_business:
             parts.append("без бизнес-аккаунтов")
         return ", ".join(parts)

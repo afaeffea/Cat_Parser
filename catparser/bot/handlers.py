@@ -515,14 +515,56 @@ async def on_online(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("cntpage:"))
+async def on_country_page(callback: CallbackQuery, state: FSMContext) -> None:
+    """Листание списка стран: перерисовываем только клавиатуру."""
+    raw = callback.data.split(":", 1)[1]
+    if raw == "noop":
+        await callback.answer()
+        return
+    filters = await get_state(state)
+    await state.update_data(country_page=int(raw))
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=keyboard_for("country", filters, page=int(raw))
+        )
+    except TelegramBadRequest:
+        pass
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("cnt:"))
 async def on_country(callback: CallbackQuery, state: FSMContext) -> None:
+    """Отметка страны, «смотреть везде» и подтверждение выбора."""
     value = callback.data.split(":", 1)[1]
     filters = await get_state(state)
-    filters.country = None if value == "none" else value
+    data = await state.get_data()
+    page = int(data.get("country_page") or 0)
+
+    if value == "done":
+        await save_state(state, filters)
+        await advance(callback.message, state, "country")
+        await callback.answer()
+        return
+
+    if value == "none":
+        filters.select_all_countries()
+    else:
+        filters.toggle_country(value)
     await save_state(state, filters)
-    await advance(callback.message, state, "country")
-    await callback.answer()
+
+    # Выбор страны сам по себе шаг не завершает — как и на экране категорий,
+    # дальше только по явному подтверждению.
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=keyboard_for("country", filters, page=page)
+        )
+    except TelegramBadRequest:
+        pass
+    await callback.answer(
+        "Смотрим везде" if not filters.countries
+        else f"Выбрано стран: {len(filters.countries)}"
+    )
 
 
 @router.callback_query(F.data.startswith("stype:"))
